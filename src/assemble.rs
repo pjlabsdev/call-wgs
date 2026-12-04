@@ -216,15 +216,16 @@ fn assemble_k<'a>(refw: &'a [u8], reads: &[(&'a [u8], &'a [u8])], k: usize, st: 
 /// anchor base for insertions and deletions; global alignment with affine gaps, GATK's
 /// Smith-Waterman parameters (match 200, mismatch -150, gap open -260, extension -11)
 pub fn events(refw: &[u8], hap: &[u8]) -> Vec<(usize, Vec<u8>, Vec<u8>)> {
+    events_full(refw, hap)
+}
+
+fn events_full(refw: &[u8], hap: &[u8]) -> Vec<(usize, Vec<u8>, Vec<u8>)> {
     let (n, m) = (refw.len(), hap.len());
     const NEG: i32 = i32::MIN / 4;
     let (mat, mis, open, ext) = (200, -150, -260, -11);
     // states: 0 = M (match/mismatch), 1 = D (gap in the haplotype), 2 = I (gap in the reference)
     let w = m + 1;
     let idx = |i: usize, j: usize| i * w + j;
-    let mut sc = [vec![NEG; (n + 1) * w], vec![NEG; (n + 1) * w], vec![NEG; (n + 1) * w]];
-    let mut bp = [vec![0u8; (n + 1) * w], vec![0u8; (n + 1) * w], vec![0u8; (n + 1) * w]];
-    sc[0][idx(0, 0)] = 0;
     let best3 = |v: [i32; 3]| -> (i32, u8) {
         let mut b = 0;
         for s in 1..3 {
@@ -234,34 +235,52 @@ pub fn events(refw: &[u8], hap: &[u8]) -> Vec<(usize, Vec<u8>, Vec<u8>)> {
         }
         (v[b], b as u8)
     };
+    // two score rows per state and one byte of back pointers per cell (2 bits per state): the same
+    // recurrences and tie order as the full matrices, a fraction of the memory traffic
+    let mut bp = vec![0u8; (n + 1) * w];
+    let (mut p0, mut p1, mut p2) = (vec![NEG; w], vec![NEG; w], vec![NEG; w]);
+    let (mut c0, mut c1, mut c2) = (vec![NEG; w], vec![NEG; w], vec![NEG; w]);
     for i in 0..=n {
         for j in 0..=m {
+            let mut packed = 0u8;
+            let (mut v0, mut v1, mut v2) = (NEG, NEG, NEG);
             if i == 0 && j == 0 {
-                continue;
+                v0 = 0;
+            } else {
+                if i > 0 && j > 0 {
+                    let sx = if refw[i - 1] == hap[j - 1] { mat } else { mis };
+                    let (v, b) = best3([p0[j - 1], p1[j - 1], p2[j - 1]]);
+                    v0 = v + sx;
+                    packed |= b;
+                }
+                if i > 0 {
+                    let (v, b) = best3([p0[j] + open, p1[j] + ext, p2[j] + open]);
+                    v1 = v;
+                    packed |= b << 2;
+                }
+                if j > 0 {
+                    let (v, b) = best3([c0[j - 1] + open, c1[j - 1] + open, c2[j - 1] + ext]);
+                    v2 = v;
+                    packed |= b << 4;
+                }
             }
-            if i > 0 && j > 0 {
-                let s = if refw[i - 1] == hap[j - 1] { mat } else { mis };
-                let (v, b) = best3([sc[0][idx(i - 1, j - 1)], sc[1][idx(i - 1, j - 1)], sc[2][idx(i - 1, j - 1)]]);
-                sc[0][idx(i, j)] = v + s;
-                bp[0][idx(i, j)] = b;
-            }
-            if i > 0 {
-                let (v, b) = best3([sc[0][idx(i - 1, j)] + open, sc[1][idx(i - 1, j)] + ext, sc[2][idx(i - 1, j)] + open]);
-                sc[1][idx(i, j)] = v;
-                bp[1][idx(i, j)] = b;
-            }
-            if j > 0 {
-                let (v, b) = best3([sc[0][idx(i, j - 1)] + open, sc[1][idx(i, j - 1)] + open, sc[2][idx(i, j - 1)] + ext]);
-                sc[2][idx(i, j)] = v;
-                bp[2][idx(i, j)] = b;
-            }
+            c0[j] = v0;
+            c1[j] = v1;
+            c2[j] = v2;
+            bp[idx(i, j)] = packed;
         }
+        if i == n {
+            break;
+        }
+        std::mem::swap(&mut p0, &mut c0);
+        std::mem::swap(&mut p1, &mut c1);
+        std::mem::swap(&mut p2, &mut c2);
     }
-    let (_, mut state) = best3([sc[0][idx(n, m)], sc[1][idx(n, m)], sc[2][idx(n, m)]]);
+    let (_, mut state) = best3([c0[m], c1[m], c2[m]]);
     let (mut i, mut j) = (n, m);
     let mut ops: Vec<u8> = vec![];
     while i > 0 || j > 0 {
-        let prev = bp[state as usize][idx(i, j)];
+        let prev = (bp[idx(i, j)] >> (2 * state)) & 3;
         ops.push(state);
         match state {
             0 => {

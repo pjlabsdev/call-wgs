@@ -1274,7 +1274,10 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                 }
             }
             for h in assembled.iter().skip(1) {
-                let mut ev: Vec<Allele> = assemble::events(refw, h).into_iter().map(|(o, r, a)| Allele { pos: ws0 + o as u64, r#ref: r, alt: a }).collect();
+                let t_e = std::time::Instant::now();
+                let ev0 = assemble::events(refw, h);
+                prof::add(10, t_e.elapsed(), 1);
+                let mut ev: Vec<Allele> = ev0.into_iter().map(|(o, r, a)| Allele { pos: ws0 + o as u64, r#ref: r, alt: a }).collect();
                 // left-align each event only where the haplotype stays the same (an indel must not
                 // slide over a neighbouring event of the same haplotype)
                 for i in 0..ev.len() {
@@ -1468,6 +1471,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             })
             .collect();
         prof::add(2, t_h.elapsed(), cells);
+        let _t_gt = prof::Timer(11, std::time::Instant::now());
         // one-strand alleles: an allele that only reads of one strand support while the other strand
         // covers the site with reads against it is a sequencing artifact (e.g. phasing errors after a
         // long homopolymer); haplotypes containing it are not considered
@@ -1896,8 +1900,15 @@ mod stutter_tests {
 /// Time and counts per step (CALLWGS_PROFILE=1): 0 candidates, 1 assembly, 2 pair-HMM, 3 haplotypes.
 pub mod prof {
     use std::sync::atomic::{AtomicU64, Ordering};
-    static NS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
-    static N: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+    static NS: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+    static N: [AtomicU64; 12] = [const { AtomicU64::new(0) }; 12];
+    /// time until the end of the scope, booked to a slot
+    pub struct Timer(pub usize, pub std::time::Instant);
+    impl Drop for Timer {
+        fn drop(&mut self) {
+            add(self.0, self.1.elapsed(), 1);
+        }
+    }
     /// time of one cluster, booked as with or without a call (slots 8 and 9)
     pub struct ClusterGuard<'a> {
         t: std::time::Instant,
@@ -1920,7 +1931,7 @@ pub mod prof {
     }
     pub fn report() {
         if std::env::var_os("CALLWGS_PROFILE").is_some() {
-            for (i, name) in ["candidates", "assembly", "pair-HMM (cells)", "pair-HMM reads", "fetch (reads)", "prepare", "cluster total", "fast-path reads", "clusters without call", "clusters with call"].iter().enumerate() {
+            for (i, name) in ["candidates", "assembly", "pair-HMM (cells)", "pair-HMM reads", "fetch (reads)", "prepare", "cluster total", "fast-path reads", "clusters without call", "clusters with call", "haplotype events (SW)", "genotyping"].iter().enumerate() {
                 eprintln!("profile {name}: {:.1} s, n {}", NS[i].load(Ordering::Relaxed) as f64 / 1e9, N[i].load(Ordering::Relaxed));
             }
         }
