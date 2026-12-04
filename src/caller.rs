@@ -956,6 +956,34 @@ pub fn prepare_reads(raw: Vec<Read>, p: &Params) -> Vec<Read> {
     rs
 }
 
+static TRIM_DUP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRIM_DUP").is_ok_and(|v| v == "1"));
+
+/// Length of the reference stretch around an indel that repeats the indel's own sequence (a 13-bp
+/// insertion into two copies of an 18-bp unit: both copies). Reads scored only inside a shorter
+/// window cannot tell the copy number (HG002 chr20:4166115, true 0/1 called 1/1 with TRIM=40).
+fn dup_tract(rf: &[u8], off: u64, a: &Allele) -> usize {
+    let (r, x) = (&a.r#ref, &a.alt);
+    if r.len() == x.len() || a.pos < off || r.is_empty() || x.is_empty() {
+        return 0;
+    }
+    let s: Vec<u8> = (if r.len() > x.len() { &r[x.len()..] } else { &x[r.len()..] }).iter().map(|b| b.to_ascii_uppercase()).collect();
+    let l = s.len();
+    let i = (a.pos - off) as usize + r.len().min(x.len());
+    if i > rf.len() {
+        return 0;
+    }
+    let up = |b: u8| b.to_ascii_uppercase();
+    let mut b = i;
+    while b < rf.len() && up(rf[b]) == s[(b - i) % l] {
+        b += 1;
+    }
+    let mut lo = i;
+    while lo > 0 && up(rf[lo - 1]) == s[(l - (i - (lo - 1)) % l) % l] {
+        lo -= 1;
+    }
+    b - lo
+}
+
 static TRACT_JOIN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRACT_JOIN").is_ok_and(|v| v == "1"));
 
 /// How far a candidate pulls later candidates into its cluster: 40 bp past its end, and with
@@ -1157,7 +1185,8 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
         // the reads are scored only over it, the haplotypes reach a little further for indels
         let trim_win: Option<(u64, u64)> = (*TRIM > 0).then(|| {
             let tract = cl.iter().map(|a| tract_len(rf, (a.pos - off) as usize, a.r#ref.len())).max().unwrap_or(0) as u64;
-            let t = (*TRIM).max(tract + 20);
+            let dup = if *TRIM_DUP { cl.iter().map(|a| dup_tract(rf, off, a)).max().unwrap_or(0) as u64 } else { 0 };
+            let t = (*TRIM).max(tract + 20).max(dup + 20);
             (cs.saturating_sub(t).max(off), (ce + t).min(off + rf.len() as u64))
         });
         let (ws, we) = match trim_win {
@@ -1627,6 +1656,20 @@ mod stutter_tests {
         // an inserted A next to the T run lengthens no run of A here (the run is the A itself)
         assert_eq!(hp_run(rf, 100, &cl, &[2]), 0);
         assert_eq!(hp_run(rf, 100, &cl, &[3]), 0);
+    }
+
+    #[test]
+    fn stretch_that_repeats_an_indel() {
+        use super::{Allele, dup_tract};
+        // anchor G, then two copies of ACGTTGCA, then CC; inserting ACGTTGCA after the anchor
+        let rf = b"TTGACGTTGCAACGTTGCACCTT";
+        let ins = Allele { pos: 2, r#ref: b"G".to_vec(), alt: b"GACGTTGCA".to_vec() };
+        assert_eq!(dup_tract(rf, 0, &ins), 16);
+        // deleting the first copy: the same stretch
+        let del = Allele { pos: 2, r#ref: b"GACGTTGCA".to_vec(), alt: b"G".to_vec() };
+        assert_eq!(dup_tract(rf, 0, &del), 16);
+        let snv = Allele { pos: 2, r#ref: b"G".to_vec(), alt: b"T".to_vec() };
+        assert_eq!(dup_tract(rf, 0, &snv), 0);
     }
 
     #[test]
