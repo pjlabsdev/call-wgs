@@ -659,6 +659,153 @@ fn hmm_banded_avx2(rr: &ReadRows, hap: &HapMask, o: i64, half: usize) -> f64 {
     hmm_banded_f32(rr, hap, o, half)
 }
 
+/// Banded pair-HMM for up to 8 haplotypes at once (CALLWGS_HMM8=1): the same recurrences as
+/// `hmm_banded_f32`, one haplotype per lane, so the compiler vectorises over the lanes (the D state
+/// is sequential along the row, but not across haplotypes). Cells past a lane's haplotype end are
+/// zeroed by a lane mask; they never feed a valid cell (flow is only to j and j + 1).
+macro_rules! banded_lanes_body {
+    ($rr:expr, $haps:expr, $o:expr, $half:expr) => {{
+        const L: usize = 8;
+        let rr: &ReadRows = $rr;
+        let haps: &[&HapMask] = $haps;
+        let (o, half) = ($o as i64, $half as i64);
+        let nl = haps.len();
+        let n = rr.bits.len();
+        let mmax = haps.iter().map(|h| h.m).max().unwrap_or(0);
+        let eps: f32 = 0.1;
+        let gm: f32 = 1.0 - eps;
+        let scale = 120;
+        let band = |i: usize| -> (usize, usize) {
+            let lo = (o + i as i64 - half).max(1);
+            let hi = (o + i as i64 + half).min(mmax as i64);
+            (lo as usize, hi.max(lo - 1) as usize)
+        };
+        // per cell j (1-based) and lane: haplotype base bits and validity (0 past the end)
+        let mut fwd = vec![[0u32; L]; mmax + 2];
+        let mut valid = vec![[0f32; L]; mmax + 2];
+        let mut init = [0f32; L];
+        for (l, h) in haps.iter().enumerate() {
+            for j in 1..=h.m {
+                fwd[j][l] = h.rev_bits[h.m - j];
+                valid[j][l] = 1.0;
+            }
+            init[l] = ((2f64).powi(scale) / h.m.max(1) as f64) as f32;
+        }
+        let z = [0f32; L];
+        let (mut pm, mut pi, mut pd) = (vec![z; mmax + 2], vec![z; mmax + 2], vec![z; mmax + 2]);
+        let (lo0, hi0) = band(0);
+        for j in lo0.max(1)..=hi0.min(mmax) {
+            for l in 0..L {
+                pd[j][l] = init[l] * valid[j][l];
+            }
+        }
+        let (mut cm, mut ci, mut cd) = (vec![z; mmax + 2], vec![z; mmax + 2], vec![z; mmax + 2]);
+        let mut prev = (lo0, hi0);
+        for i in 1..=n {
+            let (lo, hi) = band(i);
+            for j in prev.0.saturating_sub(1)..lo.min(mmax + 2) {
+                cm[j] = z;
+                ci[j] = z;
+                cd[j] = z;
+            }
+            if lo >= 1 {
+                cm[lo - 1] = z;
+                ci[lo - 1] = z;
+                cd[lo - 1] = z;
+            }
+            let k = i - 1;
+            let (p_mis, p_mat, delta, mm, rb) = (rr.p_mis[k] as f32, (rr.p_mis[k] + rr.p_diff[k]) as f32, rr.delta[k] as f32, rr.mm[k] as f32, rr.bits[k]);
+            if lo <= hi {
+                for j in lo..=hi {
+                    let (f, v) = (fwd[j], valid[j]);
+                    let (pmj1, pij1, pdj1, pmj, pij) = (pm[j - 1], pi[j - 1], pd[j - 1], pm[j], pi[j]);
+                    let mut m_ = z;
+                    let mut i_ = z;
+                    for l in 0..L {
+                        let prior = if rb & f[l] != 0 { p_mat } else { p_mis };
+                        m_[l] = prior * (pmj1[l] * mm + (pij1[l] + pdj1[l]) * gm) * v[l];
+                        i_[l] = (pmj[l] * delta + pij[l] * eps) * v[l];
+                    }
+                    cm[j] = m_;
+                    ci[j] = i_;
+                }
+                for j in lo..=hi {
+                    let (a, b, v) = (cm[j - 1], cd[j - 1], valid[j]);
+                    let mut d_ = z;
+                    for l in 0..L {
+                        d_[l] = (a[l] * delta + b[l] * eps) * v[l];
+                    }
+                    cd[j] = d_;
+                }
+            }
+            if hi + 1 <= mmax + 1 {
+                cm[hi + 1] = z;
+                ci[hi + 1] = z;
+                cd[hi + 1] = z;
+            }
+            prev = (lo, hi);
+            std::mem::swap(&mut pm, &mut cm);
+            std::mem::swap(&mut pi, &mut ci);
+            std::mem::swap(&mut pd, &mut cd);
+        }
+        let (lo, hi) = prev;
+        let mut out = [0f64; L];
+        for l in 0..nl {
+            let mut sum = 0f32;
+            for j in lo..=hi.min(haps[l].m) {
+                sum += pm[j][l] + pi[j][l];
+            }
+            out[l] = (sum as f64).log10() - scale as f64 * 2f64.log10();
+        }
+        out
+    }};
+}
+
+fn hmm_banded_lanes(rr: &ReadRows, haps: &[&HapMask], o: i64, half: usize) -> [f64; 8] {
+    banded_lanes_body!(rr, haps, o, half)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn hmm_banded_lanes_avx2(rr: &ReadRows, haps: &[&HapMask], o: i64, half: usize) -> [f64; 8] {
+    banded_lanes_body!(rr, haps, o, half)
+}
+
+static HMM8: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_HMM8").is_ok_and(|v| v == "1"));
+
+/// `pair_hmm_banded` for many haplotypes, 8 per pass
+fn pair_hmm_banded_many(rr: &ReadRows, masks: &[HapMask], o: i64, half: usize) -> Vec<f64> {
+    if rr.bits.is_empty() {
+        return vec![0.0; masks.len()];
+    }
+    #[cfg(target_arch = "x86_64")]
+    flush_denormals();
+    let mut out = Vec::with_capacity(masks.len());
+    for ch in masks.chunks(8) {
+        let hs: Vec<&HapMask> = ch.iter().collect();
+        #[cfg(target_arch = "x86_64")]
+        let v = if *AVX2 {
+            // SAFETY: the CPU has AVX2 and FMA (checked at run time)
+            unsafe { hmm_banded_lanes_avx2(rr, &hs, o, half) }
+        } else {
+            hmm_banded_lanes(rr, &hs, o, half)
+        };
+        #[cfg(not(target_arch = "x86_64"))]
+        let v = hmm_banded_lanes(rr, &hs, o, half);
+        for (l, h) in ch.iter().enumerate() {
+            let x = v[l];
+            out.push(if h.m == 0 {
+                0.0
+            } else if x.is_finite() && x > -28.0 - 120.0 * std::f64::consts::LOG10_2 {
+                x
+            } else {
+                hmm_f64(rr, h)
+            });
+        }
+    }
+    out
+}
+
 static BAND: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_BAND").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
 fn pair_hmm_banded(rr: &ReadRows, hap: &HapMask, o: i64, half: usize) -> f64 {
@@ -1312,6 +1459,9 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     let gaps: usize = r.cigar.iter().filter(|c| matches!(c.0, Op::Ins | Op::Del)).map(|c| c.1 as usize).sum();
                     let half = *BAND + hap_shift + gaps;
                     let o = pa - ws as i64;
+                    if *HMM8 {
+                        return pair_hmm_banded_many(&rr, &masks, o, half);
+                    }
                     return masks.iter().map(|h| pair_hmm_banded(&rr, h, o, half)).collect();
                 }
                 masks.iter().map(|h| pair_hmm(&rr, h)).collect()
@@ -1732,6 +1882,12 @@ mod stutter_tests {
         let wide = hmm_banded_f32(&rr, &h, 3, hap.len() + read.len());
         assert!((full - wide).abs() < 1e-3, "{full} {wide}");
         // a band of 8 around the read's true start (offset 3) keeps the dominant path
+        // eight lanes (here three haplotypes of different length) give the single-lane numbers
+        let h2 = HapMask::new(&hap[..40]);
+        let h3 = HapMask::new(&hap[2..]);
+        let many = super::pair_hmm_banded_many(&rr, &[HapMask::new(hap), h2, h3], 3, 8);
+        let one: Vec<f64> = [HapMask::new(hap), HapMask::new(&hap[..40]), HapMask::new(&hap[2..])].iter().map(|x| super::pair_hmm_banded(&rr, x, 3, 8)).collect();
+        assert_eq!(many, one);
         let narrow = hmm_banded_f32(&rr, &h, 3, 8);
         assert!((full - narrow).abs() < 0.05, "{full} {narrow}");
     }
