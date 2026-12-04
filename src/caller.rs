@@ -582,6 +582,105 @@ macro_rules! pair_hmm_body {
     }};
 }
 
+/// Banded pair-HMM (CALLWGS_BAND=B): row i only over haplotype positions o + i - half ..= o + i + half
+/// (1-based), the local start likewise only inside the band of row 0. Single precision; double
+/// precision, unbanded, when the result is too small to trust.
+fn hmm_banded_f32(rr: &ReadRows, hap: &HapMask, o: i64, half: usize) -> f64 {
+    let (n, m) = (rr.bits.len(), hap.m);
+    let eps: f32 = 0.1;
+    let gm: f32 = 1.0 - eps;
+    let scale = 120;
+    let half = half as i64;
+    let band = |i: usize| -> (usize, usize) {
+        let lo = (o + i as i64 - half).max(1);
+        let hi = (o + i as i64 + half).min(m as i64);
+        (lo as usize, hi.max(lo - 1) as usize)
+    };
+    let (lo0, hi0) = band(0);
+    let width = (hi0 + 1).saturating_sub(lo0).max(1);
+    let init: f32 = ((2f64).powi(scale) / width as f64) as f32;
+    let mut pm = vec![0f32; m + 2];
+    let mut pi = vec![0f32; m + 2];
+    let mut pd = vec![0f32; m + 2];
+    for j in lo0.max(1)..=hi0.min(m) {
+        pd[j] = init;
+    }
+    let (mut cm, mut ci, mut cd) = (vec![0f32; m + 2], vec![0f32; m + 2], vec![0f32; m + 2]);
+    let fwd: Vec<u32> = hap.rev_bits.iter().rev().cloned().collect();
+    let mut prev = (lo0, hi0);
+    for i in 1..=n {
+        let (lo, hi) = band(i);
+        // cells of this buffer written two rows ago, outside the new band, must read as zero
+        for j in prev.0.saturating_sub(1)..lo.min(m + 2) {
+            cm[j] = 0.0;
+            ci[j] = 0.0;
+            cd[j] = 0.0;
+        }
+        if lo >= 1 {
+            cm[lo - 1] = 0.0;
+            ci[lo - 1] = 0.0;
+            cd[lo - 1] = 0.0;
+        }
+        let k = i - 1;
+        let (p_mis, p_mat, delta, mm, rb) = (rr.p_mis[k] as f32, (rr.p_mis[k] + rr.p_diff[k]) as f32, rr.delta[k] as f32, rr.mm[k] as f32, rr.bits[k]);
+        if lo <= hi {
+            for j in lo..=hi {
+                let prior = if rb & fwd[j - 1] != 0 { p_mat } else { p_mis };
+                cm[j] = prior * (pm[j - 1] * mm + (pi[j - 1] + pd[j - 1]) * gm);
+                ci[j] = pm[j] * delta + pi[j] * eps;
+            }
+            for j in lo..=hi {
+                cd[j] = cm[j - 1] * delta + cd[j - 1] * eps;
+            }
+        }
+        // the previous row's cells right of the new band stay zero for the next rows
+        if hi + 1 <= m + 1 {
+            cm[hi + 1] = 0.0;
+            ci[hi + 1] = 0.0;
+            cd[hi + 1] = 0.0;
+        }
+        prev = (lo, hi);
+        std::mem::swap(&mut pm, &mut cm);
+        std::mem::swap(&mut pi, &mut ci);
+        std::mem::swap(&mut pd, &mut cd);
+    }
+    let (lo, hi) = prev;
+    let mut sum = 0f32;
+    for j in lo..=hi.min(m) {
+        sum += pm[j] + pi[j];
+    }
+    (sum as f64).log10() - scale as f64 * 2f64.log10()
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn hmm_banded_avx2(rr: &ReadRows, hap: &HapMask, o: i64, half: usize) -> f64 {
+    hmm_banded_f32(rr, hap, o, half)
+}
+
+static BAND: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_BAND").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+
+fn pair_hmm_banded(rr: &ReadRows, hap: &HapMask, o: i64, half: usize) -> f64 {
+    if rr.bits.is_empty() || hap.m == 0 {
+        return 0.0;
+    }
+    #[cfg(target_arch = "x86_64")]
+    flush_denormals();
+    #[cfg(target_arch = "x86_64")]
+    let v = if *AVX2 {
+        // SAFETY: the CPU has AVX2 and FMA (checked at run time)
+        unsafe { hmm_banded_avx2(rr, hap, o, half) }
+    } else {
+        hmm_banded_f32(rr, hap, o, half)
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let v = hmm_banded_f32(rr, hap, o, half);
+    if v.is_finite() && v > -28.0 - 120.0 * std::f64::consts::LOG10_2 {
+        return v;
+    }
+    hmm_f64(rr, hap)
+}
+
 fn hmm_f32(rr: &ReadRows, hap: &HapMask) -> f64 {
     pair_hmm_body!(f32, rr, hap, 120)
 }
@@ -750,7 +849,7 @@ static TRIM: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| std::env::va
 
 /// Query bases of a read whose (approximate) reference position lies in [a, b): aligned bases at
 /// their position, inserted bases at the base before, soft-clipped bases extended past the ends.
-fn query_range(r: &Read, a: u64, b: u64) -> (usize, usize) {
+fn query_range(r: &Read, a: u64, b: u64) -> (usize, usize, i64) {
     let n = r.seq.len();
     let mut pos: Vec<i64> = Vec::with_capacity(n);
     let mut rp = r.start as i64;
@@ -778,7 +877,7 @@ fn query_range(r: &Read, a: u64, b: u64) -> (usize, usize) {
     pos.resize(n, rp);
     let qa = pos.iter().position(|&x| x >= a as i64).unwrap_or(n);
     let qb = pos.iter().rposition(|&x| x < b as i64).map(|x| x + 1).unwrap_or(0).max(qa);
-    (qa, qb)
+    (qa, qb, pos.get(qa).copied().unwrap_or(rp))
 }
 
 fn overlaps(a: &Allele, b: &Allele) -> bool {
@@ -1032,6 +1131,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
         let t_h = std::time::Instant::now();
         let cells: u64 = rds.iter().map(|r| r.seq.len() as u64).sum::<u64>() * seqs.iter().map(|h| h.len() as u64).sum::<u64>();
         let masks: Vec<HapMask> = seqs.iter().map(|h| HapMask::new(h)).collect();
+        let hap_shift: usize = cl.iter().map(|a| a.r#ref.len().abs_diff(a.alt.len())).sum();
         let fast_ok = *FAST
             && cl.iter().all(|a| a.r#ref.len() == 1 && a.alt.len() == 1)
             && cl.iter().map(|a| tract_len(rf, (a.pos - off) as usize, 1)).max().unwrap_or(0) < 8;
@@ -1039,9 +1139,9 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             .iter()
             .zip(&quals)
             .map(|(r, q)| {
-                let (qa, qb) = match trim_win {
+                let (qa, qb, pa) = match trim_win {
                     Some((ta, tb)) => query_range(r, ta, tb),
-                    None => (0, r.seq.len()),
+                    None => query_range(r, 0, u64::MAX),
                 };
                 // fast path (CALLWGS_FAST=1): substitutions only, outside tandem repeats, and the read
                 // aligned without gaps or clips over the scored bases: the gapless path dominates the
@@ -1069,6 +1169,14 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                 prof::add(3, std::time::Duration::ZERO, 1);
                 let gq = gap_open_quals_range(&r.seq, qa, qb);
                 let rr = ReadRows::new(&r.seq[qa..qb], &q[qa..qb], &gq);
+                if *BAND > 0 {
+                    // band around the read's own diagonal on the haplotypes: wide enough for the
+                    // cluster's indels and the read's own gaps
+                    let gaps: usize = r.cigar.iter().filter(|c| matches!(c.0, Op::Ins | Op::Del)).map(|c| c.1 as usize).sum();
+                    let half = *BAND + hap_shift + gaps;
+                    let o = pa - ws as i64;
+                    return masks.iter().map(|h| pair_hmm_banded(&rr, h, o, half)).collect();
+                }
                 masks.iter().map(|h| pair_hmm(&rr, h)).collect()
             })
             .collect();

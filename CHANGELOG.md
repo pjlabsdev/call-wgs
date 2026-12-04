@@ -14,3 +14,8 @@
   - `CALLWGS_MQ_CAP=1`: ein Read spricht höchstens MAPQ/10 log10 gegen ein Allel. Indel-FP 16 → 13.
   - `CALLWGS_ASM_SKIP=1`: SNV-Cluster ohne Lücken oder Clips nicht assemblieren. Ergebnis gleich, Assemblierung 60 → 40 s.
   - `CALLWGS_READ_HAPS=1` (Versuch): Haplotypen nur aus in Reads gesehenen Kombinationen. Pair-HMM 142 → 84 s, aber SNV TP −4; bleibt aus.
+  - `CALLWGS_CLUSTER_SPAN=300`: ein Cluster reicht höchstens 300 bp ab seinem ersten Kandidaten. Nötig in den Satelliten um das Zentromer (Fenster dort > 10 min).
+  - `CALLWGS_PER_START=50`: höchstens 50 Reads je Startposition.
+  - `CALLWGS_SPLIT_12=1`: trennbare 1/2-Stellen als einzelne Ereignisse schreiben, ein SNV in der Deletion des anderen Allels mit ALT `X,*` (wie GATK und Q100).
+  - Ganz chr20 HG002 mit allen Schaltern oben: SNV F1 0,9939 (GATK 0,9922), Indel 0,9854 (GATK 0,9907) gegen v4.2.1; 25:54 min statt 46 min.
+  - `CALLWGS_BAND=B`: Pair-HMM nur in einem Band um die Diagonale des Reads (Breite B + Indel-Längen des Clusters + Lücken des Reads). 5 Mb: v4.2.1 gleich; Q100 B=32 SNV TP +2, B=16 Indel-FP +1. Satellitenfenster chr20:29,50–29,52 Mb: 87 → 23 s (B=16) bzw. 33 s (B=32), dort ändern sich viele Rufe (ohne Wahrheit). Ganz-chr20-Messung offen.
