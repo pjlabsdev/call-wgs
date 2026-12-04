@@ -238,7 +238,7 @@ dependencies = [
 [[package]]
 name = "gc-io"
 version = "0.1.0"
-source = "git+https://github.com/pjlabsdev/gc-io?rev=b50470b25032f253c2a9c23f182d92eb962870d5#b50470b25032f253c2a9c23f182d92eb962870d5"
+source = "git+https://github.com/pjlabsdev/gc-io?rev=4db398090dc971e465c86990a64155509b44a05f#4db398090dc971e465c86990a64155509b44a05f"
 dependencies = [
  "bzip2-rs",
  "crc32fast",

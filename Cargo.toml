@@ -10,7 +10,7 @@ authors = ["Peter Jungwirth <info@pjlabs.dev>"]
 [dependencies]
 rayon = "1.12.0"
 # VCF.gz und Tabix-Index (reines Rust, byte-gleich zu htslib), fester Stand
-gc-io = { git = "https://github.com/pjlabsdev/gc-io", rev = "b50470b25032f253c2a9c23f182d92eb962870d5" }
+gc-io = { git = "https://github.com/pjlabsdev/gc-io", rev = "4db398090dc971e465c86990a64155509b44a05f" }
 noodles = { version = "0.119", features = ["bam", "cram", "sam", "bgzf", "core", "fasta", "csi"] }
 
 [profile.release]
