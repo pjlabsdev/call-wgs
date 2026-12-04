@@ -216,16 +216,34 @@ fn assemble_k<'a>(refw: &'a [u8], reads: &[(&'a [u8], &'a [u8])], k: usize, st: 
 /// anchor base for insertions and deletions; global alignment with affine gaps, GATK's
 /// Smith-Waterman parameters (match 200, mismatch -150, gap open -260, extension -11)
 pub fn events(refw: &[u8], hap: &[u8]) -> Vec<(usize, Vec<u8>, Vec<u8>)> {
-    events_full(refw, hap)
+    // CALLWGS_SW_BAND=B: the alignment first runs in a band of diagonals around the two ends
+    // (B on either side); a traceback that touches the band's edge falls back to the full matrix,
+    // so the result is that of the full alignment (byte-identical on chr20, see CHANGELOG)
+    let b = *SW_BAND;
+    if b > 0 {
+        let (n, m) = (refw.len() as i64, hap.len() as i64);
+        if let Some(ops) = sw_ops(refw, hap, (m - n).min(0) - b, (m - n).max(0) + b, Some(b)) {
+            return ops_to_events(refw, hap, &ops);
+        }
+    }
+    let ops = sw_ops(refw, hap, -(refw.len() as i64), hap.len() as i64, None).expect("full band");
+    ops_to_events(refw, hap, &ops)
 }
 
-fn events_full(refw: &[u8], hap: &[u8]) -> Vec<(usize, Vec<u8>, Vec<u8>)> {
+static SW_BAND: std::sync::LazyLock<i64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_SW_BAND").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+
+/// global alignment operations (0 = M, 1 = D, 2 = I) within the diagonals dmin..=dmax (j - i);
+/// with guard Some(B) (the band reaches B diagonals beyond both ends): None unless the result is
+/// provably that of the full matrix
+fn sw_ops(refw: &[u8], hap: &[u8], dmin: i64, dmax: i64, guard: Option<i64>) -> Option<Vec<u8>> {
     let (n, m) = (refw.len(), hap.len());
     const NEG: i32 = i32::MIN / 4;
     let (mat, mis, open, ext) = (200, -150, -260, -11);
     // states: 0 = M (match/mismatch), 1 = D (gap in the haplotype), 2 = I (gap in the reference)
     let w = m + 1;
     let idx = |i: usize, j: usize| i * w + j;
+    let lo = |i: usize| (i as i64 + dmin).max(0) as usize;
+    let hi = |i: usize| (i as i64 + dmax).min(m as i64) as usize;
     let best3 = |v: [i32; 3]| -> (i32, u8) {
         let mut b = 0;
         for s in 1..3 {
@@ -241,7 +259,19 @@ fn events_full(refw: &[u8], hap: &[u8]) -> Vec<(usize, Vec<u8>, Vec<u8>)> {
     let (mut p0, mut p1, mut p2) = (vec![NEG; w], vec![NEG; w], vec![NEG; w]);
     let (mut c0, mut c1, mut c2) = (vec![NEG; w], vec![NEG; w], vec![NEG; w]);
     for i in 0..=n {
-        for j in 0..=m {
+        let (l, h) = (lo(i), hi(i));
+        if l > 0 {
+            // cells left of the band count as unreachable (the row buffers hold older rows)
+            c0[l - 1] = NEG;
+            c1[l - 1] = NEG;
+            c2[l - 1] = NEG;
+        }
+        if i > 0 && h > hi(i - 1) {
+            p0[h] = NEG;
+            p1[h] = NEG;
+            p2[h] = NEG;
+        }
+        for j in l..=h {
             let mut packed = 0u8;
             let (mut v0, mut v1, mut v2) = (NEG, NEG, NEG);
             if i == 0 && j == 0 {
@@ -276,7 +306,18 @@ fn events_full(refw: &[u8], hap: &[u8]) -> Vec<(usize, Vec<u8>, Vec<u8>)> {
         std::mem::swap(&mut p1, &mut c1);
         std::mem::swap(&mut p2, &mut c2);
     }
-    let (_, mut state) = best3([c0[m], c1[m], c2[m]]);
+    let (score, mut state) = best3([c0[m], c1[m], c2[m]]);
+    // exactness of the band: every path that leaves it goes at least B+1 diagonals beyond both ends
+    // and back, so it has at most min(n, m) - B - 1 matches and two gaps of B+1 bases or more in
+    // all; when the band's best beats that bound, the full matrix has the same best path, with
+    // the same choices at every cell (its values there equal the band's, out-of-band candidates
+    // are worse)
+    if let Some(b) = guard {
+        let bound = mat as i64 * (n.min(m) as i64 - b - 1) + 2 * open as i64 + 2 * b * ext as i64;
+        if (score as i64) <= bound {
+            return None;
+        }
+    }
     let (mut i, mut j) = (n, m);
     let mut ops: Vec<u8> = vec![];
     while i > 0 || j > 0 {
@@ -293,6 +334,10 @@ fn events_full(refw: &[u8], hap: &[u8]) -> Vec<(usize, Vec<u8>, Vec<u8>)> {
         state = prev;
     }
     ops.reverse();
+    Some(ops)
+}
+
+fn ops_to_events(refw: &[u8], hap: &[u8], ops: &[u8]) -> Vec<(usize, Vec<u8>, Vec<u8>)> {
     let mut ev = vec![];
     let (mut ri, mut hj) = (0usize, 0usize);
     let mut k = 0;
@@ -338,6 +383,47 @@ fn events_full(refw: &[u8], hap: &[u8]) -> Vec<(usize, Vec<u8>, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn banded_alignment_equals_full_or_falls_back() {
+        // pseudo-random reference and haplotypes with SNVs and indels of 1..60 bases
+        let mut x = 12345u64;
+        let mut rnd = |k: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % k
+        };
+        let mut used = 0;
+        for _ in 0..300 {
+            let r: Vec<u8> = (0..300).map(|_| b"ACGT"[rnd(4) as usize]).collect();
+            let mut h = r.clone();
+            for _ in 0..rnd(4) {
+                let p = rnd(h.len() as u64 - 70) as usize + 5;
+                match rnd(3) {
+                    0 => h[p] = b"ACGT"[rnd(4) as usize],
+                    1 => {
+                        let l = rnd(60) as usize + 1;
+                        h.drain(p..p + l);
+                    }
+                    _ => {
+                        let l = rnd(60) as usize + 1;
+                        let ins: Vec<u8> = (0..l).map(|_| b"ACGT"[rnd(4) as usize]).collect();
+                        h.splice(p..p, ins);
+                    }
+                }
+            }
+            let full = sw_ops(&r, &h, -(r.len() as i64), h.len() as i64, None).unwrap();
+            let (n, m) = (r.len() as i64, h.len() as i64);
+            for bw in [4, 8, 16, 32, 64] {
+                if let Some(b) = sw_ops(&r, &h, (m - n).min(0) - bw, (m - n).max(0) + bw, Some(bw)) {
+                    assert_eq!(b, full);
+                    used += 1;
+                }
+            }
+        }
+        assert!(used > 1000, "{used}");
+    }
 
     #[test]
     fn snv_and_deletion_events() {
