@@ -1,0 +1,10 @@
+[package]
+name = "call-wgs"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Varianten aus WGS: SNVs, kleine Indels, Strukturvarianten und Kopienzahl in einem Lauf."
+repository = "https://github.com/pjlabsdev/call-wgs"
+authors = ["Peter Jungwirth <info@pjlabs.dev>"]
+
+[dependencies]

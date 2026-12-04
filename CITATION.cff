@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+title: "call-wgs"
+abstract: "Varianten aus WGS: SNVs, kleine Indels, Strukturvarianten und Kopienzahl in einem Lauf."
+version: 0.1.0
+license: MIT
+repository-code: "https://github.com/pjlabsdev/call-wgs"
+authors:
+  - family-names: Jungwirth
+    given-names: Peter
+    affiliation: PJ Labs
+    orcid: "https://orcid.org/0009-0001-3351-1179"
