@@ -1142,7 +1142,23 @@ static ASM_KMORE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::e
 static CAND_AF: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CAND_AF").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
 
 static FEATURES: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_FEATURES").is_ok_and(|v| v == "1"));
-static MIN_QUAL: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MIN_QUAL").ok().and_then(|v| v.parse().ok()).unwrap_or(10.0));
+static MIN_QUAL: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MIN_QUAL").ok().and_then(|v| v.parse().ok()).unwrap_or(if MODEL.is_some() { 5.0 } else { 10.0 }));
+
+/// CALLWGS_MODEL=1: a learned model (gradient-boosted trees over the FT features, trained on HG002
+/// chr20 with GIAB v4.2.1 labels from vcfeval --squash-ploidy) decides PASS for every site down to
+/// MIN_QUAL 5, including sites the rules filtered or left below QUAL 10. Threshold
+/// CALLWGS_MODEL_THR (0.4: fewest errors on HG003 and HG004, 4.12.)
+static MODEL: std::sync::LazyLock<Option<crate::gbdt::Model>> = std::sync::LazyLock::new(|| {
+    std::env::var("CALLWGS_MODEL").is_ok_and(|v| v == "1").then(|| crate::gbdt::Model::from_text(include_str!("../models/real_v1.txt")).expect("models/real_v1.txt"))
+});
+static MODEL_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MODEL_THR").ok().and_then(|v| v.parse().ok()).unwrap_or(0.4));
+/// CALLWGS_GT_MODEL=1: a second model (same features, trained on the real HG002 sites, label
+/// "genotype right" from plain vcfeval) flips 0/1 and 1/1 of biallelic calls it doubts
+/// (probability below CALLWGS_GT_THR, 0.5)
+static GT_MODEL: std::sync::LazyLock<Option<crate::gbdt::Model>> = std::sync::LazyLock::new(|| {
+    std::env::var("CALLWGS_GT_MODEL").is_ok_and(|v| v == "1").then(|| crate::gbdt::Model::from_text(include_str!("../models/gt_v1.txt")).expect("models/gt_v1.txt"))
+});
+static GT_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_THR").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5));
 
 static MAX_DEPTH: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MAX_DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
@@ -1693,7 +1709,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             // LowQual/RefCall, so that a learned model can rescue them
             let mut extra_filter: Option<&str> = None;
             if by == 0 {
-                if !(*FEATURES && qual >= *MIN_QUAL) {
+                if !((*FEATURES || MODEL.is_some()) && qual >= *MIN_QUAL) {
                     continue;
                 }
                 let nr = gts.iter().filter(|g| g.1 != 0).cloned().max_by(|a, b| a.2.partial_cmp(&b.2).unwrap());
@@ -1704,7 +1720,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                 extra_filter = Some("RefCall");
             }
             if qual < p.call_qual {
-                if !(*FEATURES && qual >= *MIN_QUAL) {
+                if !((*FEATURES || MODEL.is_some()) && qual >= *MIN_QUAL) {
                     continue;
                 }
                 extra_filter.get_or_insert("LowQual");
@@ -1797,7 +1813,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             if let Some(x) = extra_filter {
                 filters.insert(0, x);
             }
-            let feat: Vec<f32> = if *FEATURES {
+            let feat: Vec<f32> = if *FEATURES || MODEL.is_some() || GT_MODEL.is_some() {
                 let lk = |f: &dyn Fn(&(usize, usize, f64)) -> bool| gts.iter().filter(|g| f(g)).map(|g| g.2).fold(f64::NEG_INFINITY, f64::max);
                 let top = gts.iter().map(|g| g.2).fold(f64::NEG_INFINITY, f64::max);
                 let l00 = lk(&|g| g.0 == 0 && g.1 == 0) - top;
@@ -1824,7 +1840,22 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             } else {
                 vec![]
             };
+            // the models saw the features as written to the VCF, rounded to 4 decimals
+            let fx: Vec<f32> = feat.iter().map(|x| format!("{x:.4}").parse().unwrap_or(f32::NAN)).collect();
+            let mut filters = filters;
+            if let Some(m) = &*MODEL {
+                if m.prob(&fx) >= *MODEL_THR {
+                    filters.clear();
+                } else if extra_filter.is_some() && !*FEATURES {
+                    continue;
+                } else if extra_filter.is_none() {
+                    filters.insert(0, "ML");
+                }
+            }
+            let flip = GT_MODEL.as_ref().is_some_and(|m| fx.get(2).is_some_and(|&k| k < 1.5) && records.iter().all(|r| r.1.is_none()) && m.prob(&fx) < *GT_THR);
+            let feat = if *FEATURES { feat } else { vec![] };
             for (allele, alts, gt) in records {
+                let gt = if flip { if gt == (0, 1) { (1, 1) } else if gt == (1, 1) { (0, 1) } else { gt } } else { gt };
                 n_calls.set(n_calls.get() + 1);
                 calls.push(Call {
                     chrom: chrom.to_string(),
@@ -1860,6 +1891,9 @@ pub fn write_vcf_header(f: &mut dyn std::io::Write, sample: &str, contigs: &[(St
         writeln!(f, "##FILTER=<ID=LowQual,Description=\"QUAL below the call threshold (CALLWGS_FEATURES)\">")?;
         writeln!(f, "##FILTER=<ID=RefCall,Description=\"best genotype 0/0, best non-reference genotype shown (CALLWGS_FEATURES)\">")?;
         writeln!(f, "##INFO=<ID=FT,Number=.,Type=Float,Description=\"features for a learned call model\">")?;
+    }
+    if MODEL.is_some() {
+        writeln!(f, "##FILTER=<ID=ML,Description=\"rejected by the learned call model (CALLWGS_MODEL)\">")?;
     }
     writeln!(f, "##INFO=<ID=FS,Number=1,Type=Float,Description=\"Phred-scaled Fisher exact test for strand bias\">")?;
     writeln!(f, "##INFO=<ID=SOR,Number=1,Type=Float,Description=\"Strand odds ratio (GATK)\">")?;

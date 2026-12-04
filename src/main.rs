@@ -7,6 +7,8 @@
 mod assemble;
 mod caller;
 mod fasta;
+#[allow(dead_code)]
+mod gbdt;
 mod reads;
 
 use rayon::prelude::*;

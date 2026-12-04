@@ -1,6 +1,6 @@
 //! call-wgs-validate: measurement and model training for call-wgs.
 //!
-//!   call-wgs-validate label --calls FEAT.vcf --tp-squash TP.vcf.gz --tp-gt TP.vcf.gz --out TABLE.tsv
+//!   call-wgs-validate label --calls FEAT.vcf --tp-squash TP.vcf.gz --fp-squash FP.vcf.gz --tp-gt TP.vcf.gz --out TABLE.tsv
 //!       one row per written record of a CALLWGS_FEATURES=1 run: position, alleles, called GT,
 //!       label "allele real" (in the vcfeval --squash-ploidy true positives), label "GT right"
 //!       (in the plain vcfeval true positives), then the features
@@ -44,11 +44,17 @@ fn label(args: &[String]) -> io::Result<()> {
     let calls = records(&need(args, "--calls")?)?;
     let sq = keys(&need(args, "--tp-squash")?)?;
     let gt = keys(&need(args, "--tp-gt")?)?;
+    // records in neither the true nor the false positives of the squashed run lie outside the
+    // benchmark regions and get no label
+    let fp = keys(&need(args, "--fp-squash")?)?;
     let mut out = io::BufWriter::new(std::fs::File::create(need(args, "--out")?)?);
     writeln!(out, "chrom\tpos\tref\talt\tfilter\tgt\treal\tgt_ok\tfeatures")?;
     for f in calls {
         let Some(ft) = f[7].split(';').find_map(|x| x.strip_prefix("FT=")) else { continue };
         let k = (f[0].clone(), f[1].clone(), f[3].clone(), f[4].clone());
+        if !sq.contains(&k) && !fp.contains(&k) {
+            continue;
+        }
         let g = f[9].split(':').next().unwrap_or(".");
         writeln!(out, "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}", f[0], f[1], f[3], f[4], f[6], g, sq.contains(&k) as u8, gt.contains(&k) as u8, ft)?;
     }

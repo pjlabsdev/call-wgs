@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Gelerntes Ruf-Modell (`CALLWGS_MODEL=1`, Schwelle `CALLWGS_MODEL_THR`, 0,4) und Genotyp-Modell (`CALLWGS_GT_MODEL=1`, `CALLWGS_GT_THR`, 0,5): Gradient Boosting (`src/gbdt.rs`) über 27 Merkmale je Stelle, trainiert mit `call-wgs-validate train` auf HG002 chr20 (GIAB v4.2.1). Geprüft auf HG003/HG004 chr20 (FN+FP, beide Modelle): SNV 916→472 / 861→509, Indel 251→207 / 323→266. Modelle in `models/`.
+- `call-wgs-validate label` braucht `--fp-squash`: Stellen außerhalb der Benchmark-Bereiche bekommen keine Beschriftung.
 
 - Grundgerüst: Rust-Crate, CI für macOS, Linux und Windows, Lizenz, Zitierangaben.
 - `call-wgs call`: SNVs und kleine Indels aus BAM/CRAM in einem Lauf, Kern aus dem Caller von brca12-wgs 2.0 (Kandidaten aus den Alignments, lokale De-Bruijn-Assemblierung, Pair-HMM, diploide Genotypen, GATK-Hartfilter QD/FS). Genomweit in Fenstern, über alle Kerne.
