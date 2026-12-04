@@ -1188,14 +1188,23 @@ static MIN_QUAL: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env
 /// MIN_QUAL 5, including sites the rules filtered or left below QUAL 10. Threshold
 /// CALLWGS_MODEL_THR (0.4: fewest errors on HG003 and HG004, 4.12.)
 static MODEL: std::sync::LazyLock<Option<crate::gbdt::Model>> = std::sync::LazyLock::new(|| {
-    std::env::var("CALLWGS_MODEL").is_ok_and(|v| v == "1").then(|| crate::gbdt::Model::from_text(include_str!("../models/real_v1.txt")).expect("models/real_v1.txt"))
+    // CALLWGS_MODEL=2: trained on HG002 chr17-22 (484k sites, 28 features), threshold 0.5
+    match std::env::var("CALLWGS_MODEL").as_deref() {
+        Ok("1") => Some(crate::gbdt::Model::from_text(include_str!("../models/real_v1.txt")).expect("models/real_v1.txt")),
+        Ok("2") => Some(crate::gbdt::Model::from_text(include_str!("../models/real_v2.txt")).expect("models/real_v2.txt")),
+        _ => None,
+    }
 });
-static MODEL_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MODEL_THR").ok().and_then(|v| v.parse().ok()).unwrap_or(0.4));
+static MODEL_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MODEL_THR").ok().and_then(|v| v.parse().ok()).unwrap_or(if std::env::var("CALLWGS_MODEL").as_deref() == Ok("2") { 0.5 } else { 0.4 }));
 /// CALLWGS_GT_MODEL=1: a second model (same features, trained on the real HG002 sites, label
 /// "genotype right" from plain vcfeval) flips 0/1 and 1/1 of biallelic calls it doubts
 /// (probability below CALLWGS_GT_THR, 0.5)
 static GT_MODEL: std::sync::LazyLock<Option<crate::gbdt::Model>> = std::sync::LazyLock::new(|| {
-    std::env::var("CALLWGS_GT_MODEL").is_ok_and(|v| v == "1").then(|| crate::gbdt::Model::from_text(include_str!("../models/gt_v1.txt")).expect("models/gt_v1.txt"))
+    match std::env::var("CALLWGS_GT_MODEL").as_deref() {
+        Ok("1") => Some(crate::gbdt::Model::from_text(include_str!("../models/gt_v1.txt")).expect("models/gt_v1.txt")),
+        Ok("2") => Some(crate::gbdt::Model::from_text(include_str!("../models/gt_v2.txt")).expect("models/gt_v2.txt")),
+        _ => None,
+    }
 });
 static GT_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_THR").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5));
 
