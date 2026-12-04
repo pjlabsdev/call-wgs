@@ -137,12 +137,53 @@ fn with_reader(path: &str, reference: Option<&str>, f: &mut dyn FnMut(&noodles::
 pub struct Reader {
     rd: Rd,
     header: noodles::sam::Header,
+    // CALLWGS_GCIO_BAM=1: BAM records straight from gc-io (own BGZF inflate, no RecordBuf)
+    gc: Option<gc_io::bam::IndexedReader<std::io::BufReader<std::fs::File>>>,
+}
+
+static GCIO_BAM: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GCIO_BAM").is_ok_and(|v| v == "1"));
+
+fn convert_gc(b: &gc_io::bam::Record) -> Read {
+    let cigar: Vec<(Op, u32)> = b
+        .cigar()
+        .map(|c| {
+            let k = match c & 0xf {
+                1 => Op::Ins,
+                2 => Op::Del,
+                3 => Op::Skip,
+                4 => Op::SoftClip,
+                5 => Op::HardClip,
+                6 => Op::Pad,
+                _ => Op::Match,
+            };
+            (k, c >> 4)
+        })
+        .collect();
+    let start = b.pos() as u64;
+    let span: u64 = cigar.iter().filter(|(k, _)| matches!(k, Op::Match | Op::Del | Op::Skip)).map(|&(_, l)| l as u64).sum();
+    let q = b.qual();
+    let name = b.read_name();
+    Read {
+        name: if name == b"*" { vec![] } else { name.to_vec() },
+        flags: b.flag(),
+        tid: b.ref_id(),
+        start,
+        end: start + span,
+        mapq: b.mapq(),
+        cigar,
+        mate_tid: b.mate_ref_id(),
+        mate_start: b.mate_pos(),
+        tlen: b.tlen() as i64,
+        seq: b.seq(),
+        qual: if q.first() == Some(&0xff) { vec![] } else { q.to_vec() },
+    }
 }
 
 impl Reader {
     pub fn open(path: &str, reference: Option<&str>) -> io::Result<Reader> {
         let (rd, header) = open(path, reference)?;
-        Ok(Reader { rd, header })
+        let gc = if *GCIO_BAM && !path.to_ascii_lowercase().ends_with(".cram") { Some(gc_io::bam::IndexedReader::open(path)?) } else { None };
+        Ok(Reader { rd, header, gc })
     }
 
     /// Hand every record overlapping `chrom:start-end` (0-based, half-open) to `f`.
@@ -151,6 +192,17 @@ impl Reader {
         let region: noodles::core::Region = format!("{chrom}:{}-{}", start + 1, end.max(start + 1)).parse().map_err(err)?;
         let header = &self.header;
         let mut n = 0u64;
+        if let Some(g) = &mut self.gc {
+            let Some(tid) = g.header.ref_id(chrom) else { return Ok(0) };
+            g.query(tid, start as i64, end.max(start + 1) as i64, |b| {
+                if b.pos() >= 0 {
+                    n += 1;
+                    f(convert_gc(&b));
+                }
+                Ok(())
+            })?;
+            return Ok(n);
+        }
         match &mut self.rd {
             Rd::Bam(rd, index) => {
                 for r in rd.query(header, index, &region)?.records() {

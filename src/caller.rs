@@ -357,15 +357,17 @@ fn adjust_overlapping_mates(rs: &mut [Read]) {
             by_name.entry(r.name.clone()).or_default().push(i);
         }
     }
-    let ref_to_query = |r: &Read| -> HashMap<u64, usize> {
-        let mut m = HashMap::new();
+    // aligned (reference position, query position) pairs in reference order; the two mates are
+    // joined by a merge over these lists (the former per-base hash maps gave the same pairs)
+    let ref_to_query = |r: &Read| -> Vec<(u64, usize)> {
+        let mut m = Vec::with_capacity(r.seq.len());
         let (mut rp, mut qp) = (r.start, 0usize);
         for &(op, len) in &r.cigar {
             let len = len as usize;
             match op {
                 Op::Match => {
                     for k in 0..len {
-                        m.insert(rp + k as u64, qp + k);
+                        m.push((rp + k as u64, qp + k));
                     }
                     rp += len as u64;
                     qp += len;
@@ -384,8 +386,13 @@ fn adjust_overlapping_mates(rs: &mut [Read]) {
         }
         let (ma, mb) = (ref_to_query(&rs[a]), ref_to_query(&rs[b]));
         let mut changes: Vec<(usize, usize, usize)> = vec![]; // (which read, query pos, new qual) encoded
-        for (pos, &qa) in &ma {
-            if let Some(&qb) = mb.get(pos) {
+        let mut j = 0usize;
+        for &(pos, qa) in &ma {
+            while j < mb.len() && mb[j].0 < pos {
+                j += 1;
+            }
+            if j < mb.len() && mb[j].0 == pos {
+                let qb = mb[j].1;
                 let (ba, bb) = (rs[a].seq.get(qa).copied(), rs[b].seq.get(qb).copied());
                 if ba.is_none() || bb.is_none() {
                     continue;
