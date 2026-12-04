@@ -164,9 +164,41 @@ fn candidates(reads: &[Read], rf: &[u8], off: u64, p: &Params) -> HashMap<Allele
             }
         }
     }
-    out.retain(|_, v| v.0 >= p.min_support);
+    // CALLWGS_CLIP_RESCUE=N: an indel of 10+ bases seen in one fragment only stays when at least N
+    // reads are soft-clipped (20+ bases) within its length + 10 bp of it: reads of a long insertion mostly end in
+    // a clip there instead of carrying it in the CIGAR (HG003 chr20:52639314 +21 bp, one pair with
+    // the insertion, eight clipped reads). Not inside tandem repeats (tract < 10): there the noise
+    // indels of single reads opened many wrong clusters (HG003 chr20: indel errors 180 -> 184).
+    // With the tract limit: 180 -> 183, so off (4.12.)
+    let clips: Vec<u64> = if *CLIP_RESCUE > 0 {
+        let mut v: Vec<u64> = vec![];
+        for r in reads {
+            if r.cigar.first().is_some_and(|c| c.0 == Op::SoftClip && c.1 >= p.long_clip) {
+                v.push(r.start);
+            }
+            if r.cigar.last().is_some_and(|c| c.0 == Op::SoftClip && c.1 >= p.long_clip) {
+                v.push(r.end);
+            }
+        }
+        v.sort_unstable();
+        v
+    } else {
+        vec![]
+    };
+    out.retain(|a, v| {
+        v.0 >= p.min_support
+            || (*CLIP_RESCUE > 0 && a.r#ref.len().abs_diff(a.alt.len()) >= 10 && a.pos >= off && tract_len(rf, (a.pos - off) as usize, a.r#ref.len()) < 10 && {
+                // the clips sit where the read stops matching, up to an insertion's length away
+                let m = a.r#ref.len().abs_diff(a.alt.len()) as u64 + 10;
+                let lo = clips.partition_point(|&x| x + m < a.pos);
+                let hi = clips.partition_point(|&x| x <= a.pos + a.r#ref.len() as u64 + m);
+                hi - lo >= *CLIP_RESCUE as usize
+            })
+    });
     out
 }
+
+static CLIP_RESCUE: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CLIP_RESCUE").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
 /// Read clean-up before calling, as GATK HaplotypeCaller (and brca12-wgs 1.1) do: bases past the
 /// fragment end (adapter read-through, from the insert size), low-quality ends (base quality < 10)
@@ -1171,6 +1203,11 @@ static KEEP12: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env:
 
 static STRAND_ML: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_STRAND_ML").is_ok_and(|v| v == "1"));
 
+// CALLWGS_PRIOR12=x: prior of a genotype with two different alternative alleles het(a)·x instead
+// of het(a)·het(b) (GATK style); in tandem repeats both alleles of a true 1/2 are usually seen,
+// and het^2 folded them into 1/1 (HG003 chr20 6794936 CTT>C,CT: 1/2 lost to 2/2 by the prior alone)
+static PRIOR12: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_PRIOR12").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+
 static MAX_DEPTH: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MAX_DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
 static TRACT_JOIN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRACT_JOIN").is_ok_and(|v| v == "1"));
@@ -1668,7 +1705,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                         (0, 0) => 0.0,
                         (0, b) => het(b).log10(),
                         (a, b) if a == b => (het(a) / 2.0).log10(),
-                        (a, b) => het(a).log10() + het(b).log10(),
+                        (a, b) => het(a).log10() + if *PRIOR12 > 0.0 { PRIOR12.log10() } else { het(b).log10() },
                     };
                     gts.push((x, y, ll + prior));
                 }
@@ -1715,7 +1752,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     let prior = match (x, y) {
                         (0, b) => het(b).log10(),
                         (a, b) if a == b => (het(a) / 2.0).log10(),
-                        (a, b) => het(a).log10() + het(b).log10(),
+                        (a, b) => het(a).log10() + if *PRIOR12 > 0.0 { PRIOR12.log10() } else { het(b).log10() },
                     };
                     let ll: f64 = lc.iter().map(|v| log10_sum2(v[x], v[y]) - 2f64.log10()).sum::<f64>() + prior;
                     if ll > top {
