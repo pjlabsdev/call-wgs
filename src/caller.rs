@@ -986,6 +986,10 @@ fn dup_tract(rf: &[u8], off: u64, a: &Allele) -> usize {
 
 static STRAND2_OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_STRAND2_OFF").is_ok_and(|v| v == "1"));
 
+static ASM_CLIPS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_ASM_CLIPS").is_ok_and(|v| v == "1"));
+// CALLWGS_ASM_KMORE=1: k-mer sizes up to 85 when 25-55 all give cycles (VNTRs with long units)
+static ASM_KMORE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_ASM_KMORE").is_ok_and(|v| v == "1"));
+
 static TRACT_JOIN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRACT_JOIN").is_ok_and(|v| v == "1"));
 
 /// How far a candidate pulls later candidates into its cluster: 40 bp past its end, and with
@@ -1066,15 +1070,17 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                 .filter(|r| r.start < we0 && r.end > ws0)
                 .map(|r| {
                     // long soft clips are not used
-                    let a = match r.cigar.first() { Some(&(Op::SoftClip, k)) if k >= p.long_clip => k as usize, _ => 0 };
-                    let b = match r.cigar.last() { Some(&(Op::SoftClip, k)) if k >= p.long_clip => r.seq.len() - k as usize, _ => r.seq.len() };
+                    // (CALLWGS_ASM_CLIPS=1: they are, as in GATK: a read clipped at an insertion
+                    // longer than the aligner's gap carries the inserted sequence only in its clip)
+                    let a = match r.cigar.first() { Some(&(Op::SoftClip, k)) if k >= p.long_clip && !*ASM_CLIPS => k as usize, _ => 0 };
+                    let b = match r.cigar.last() { Some(&(Op::SoftClip, k)) if k >= p.long_clip && !*ASM_CLIPS => r.seq.len() - k as usize, _ => r.seq.len() };
                     let b = b.max(a);
                     (&r.seq[a..b], &r.qual[a..b])
                 })
                 .collect();
             let dbg = std::env::var("CALLWGS_DEBUG_POS").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|d| d >= ws0 && d < we0);
             let t_a = std::time::Instant::now();
-            let assembled = assemble::assemble(refw, &reads, &assemble::DEFAULT);
+            let assembled = assemble::assemble(refw, &reads, if *ASM_KMORE { &assemble::MORE_K } else { &assemble::DEFAULT });
             prof::add(1, t_a.elapsed(), 1);
             if dbg {
                 eprintln!("assembly window {}-{}: {} haplotypes", ws0 + 1, we0, assembled.len());

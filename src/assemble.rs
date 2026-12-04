@@ -13,6 +13,7 @@ pub struct Settings {
 }
 
 pub const DEFAULT: Settings = Settings { kmers: &[25, 35, 45, 55], min_base_q: 10, min_support: 2, max_haplotypes: 32 };
+pub const MORE_K: Settings = Settings { kmers: &[25, 35, 45, 55, 65, 75, 85], ..DEFAULT };
 
 /// haplotype sequences of the window (the reference first), or only the reference when no k gives
 /// an acyclic graph with unique reference k-mers
