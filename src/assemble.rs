@@ -3,7 +3,48 @@
 //! removed, the best paths from the first to the last reference k-mer as haplotypes, each aligned
 //! back to the reference (Smith-Waterman parameters of GATK) to give its variant events. It finds
 //! complex alleles that the read aligner placed differently. Research use only.
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap as StdMap, HashSet as StdSet};
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// Multiply-rotate hasher for k-mer slices and node pairs: several times faster than SipHash and the
+/// same in every run (the standard hasher is seeded at random, which made the order of graph edges,
+/// and so the order of equally scored paths, differ from run to run).
+#[derive(Default)]
+pub struct FastHasher(u64);
+
+impl Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        let mut ch = bytes.chunks_exact(8);
+        for c in &mut ch {
+            self.add(u64::from_le_bytes(c.try_into().unwrap()));
+        }
+        let r = ch.remainder();
+        if !r.is_empty() {
+            let mut b = [0u8; 8];
+            b[..r.len()].copy_from_slice(r);
+            self.add(u64::from_le_bytes(b));
+        }
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.add(x);
+    }
+    fn write_usize(&mut self, x: usize) {
+        self.add(x as u64);
+    }
+}
+
+impl FastHasher {
+    #[inline]
+    fn add(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(5) ^ x).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+type HashMap<K, V> = StdMap<K, V, BuildHasherDefault<FastHasher>>;
+type HashSet<K> = StdSet<K, BuildHasherDefault<FastHasher>>;
 
 pub struct Settings {
     pub kmers: &'static [usize],
@@ -37,7 +78,7 @@ fn node<'a>(s: &'a [u8], id: &mut HashMap<&'a [u8], usize>, kmer: &mut Vec<&'a [
 }
 
 fn assemble_k<'a>(refw: &'a [u8], reads: &[(&'a [u8], &'a [u8])], k: usize, st: &Settings) -> Option<Vec<Vec<u8>>> {
-    let mut id: HashMap<&'a [u8], usize> = HashMap::new();
+    let mut id: HashMap<&'a [u8], usize> = HashMap::default();
     let mut kmer: Vec<&'a [u8]> = vec![];
     // reference path; its k-mers must be unique
     let mut ref_nodes = vec![];
@@ -48,7 +89,7 @@ fn assemble_k<'a>(refw: &'a [u8], reads: &[(&'a [u8], &'a [u8])], k: usize, st: 
         }
         ref_nodes.push(n);
     }
-    let mut edges: HashMap<(usize, usize), u32> = HashMap::new();
+    let mut edges: HashMap<(usize, usize), u32> = HashMap::default();
     let ref_edges: HashSet<(usize, usize)> = ref_nodes.windows(2).map(|w| (w[0], w[1])).collect();
     for e in &ref_edges {
         edges.insert(*e, 0);
@@ -57,7 +98,7 @@ fn assemble_k<'a>(refw: &'a [u8], reads: &[(&'a [u8], &'a [u8])], k: usize, st: 
         if seq.len() < k + 1 {
             continue;
         }
-        let mut seen: HashSet<(usize, usize)> = HashSet::new();
+        let mut seen: HashSet<(usize, usize)> = HashSet::default();
         let (seq, qual): (&'a [u8], &'a [u8]) = (seq, qual);
         let mut prev: Option<usize> = None;
         let mut bad_until = 0usize; // first k-mer start that has no low-quality base or N
@@ -111,6 +152,9 @@ fn assemble_k<'a>(refw: &'a [u8], reads: &[(&'a [u8], &'a [u8])], k: usize, st: 
     let keep: Vec<bool> = (0..nn).map(|i| fwd[i] && bwd[i]).collect();
     for x in 0..nn {
         out[x].retain(|e| keep[e.0]);
+        // edges in node order (nodes are numbered in the order their k-mers were met), so equally
+        // scored paths come out in the same order in every run
+        out[x].sort_unstable();
     }
     // cycles among the kept nodes: try a larger k
     let mut state = vec![0u8; nn];
