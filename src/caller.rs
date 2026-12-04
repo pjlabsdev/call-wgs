@@ -597,8 +597,9 @@ fn hmm_banded_f32(rr: &ReadRows, hap: &HapMask, o: i64, half: usize) -> f64 {
         (lo as usize, hi.max(lo - 1) as usize)
     };
     let (lo0, hi0) = band(0);
-    let width = (hi0 + 1).saturating_sub(lo0).max(1);
-    let init: f32 = ((2f64).powi(scale) / width as f64) as f32;
+    // start probability 1/m as in the full HMM, so the band only drops paths and the haplotypes
+    // keep their length term
+    let init: f32 = ((2f64).powi(scale) / m as f64) as f32;
     let mut pm = vec![0f32; m + 2];
     let mut pi = vec![0f32; m + 2];
     let mut pd = vec![0f32; m + 2];
@@ -1580,6 +1581,40 @@ mod stutter_tests {
         assert_eq!(tract_len(rf, 1, 3), 12);
         // no repeat: the longest stretch is a 2-base run
         assert_eq!(tract_len(b"ACGTACGGTA", 5, 1), 2);
+    }
+
+    #[test]
+    fn homopolymer_run_of_an_indel() {
+        use super::{Allele, hp_run};
+        // "GC" + 19 T + "GAG", contig offset 100: deleting one T after the C anchor at 101
+        let rf = b"GCTTTTTTTTTTTTTTTTTTTGAG";
+        let del = Allele { pos: 101, r#ref: b"CT".to_vec(), alt: b"C".to_vec() };
+        let ins = Allele { pos: 101, r#ref: b"C".to_vec(), alt: b"CTT".to_vec() };
+        let other = Allele { pos: 101, r#ref: b"C".to_vec(), alt: b"CA".to_vec() };
+        let snv = Allele { pos: 101, r#ref: b"C".to_vec(), alt: b"A".to_vec() };
+        let cl = vec![del, ins, other, snv];
+        assert_eq!(hp_run(rf, 100, &cl, &[0]), 19);
+        assert_eq!(hp_run(rf, 100, &cl, &[1]), 19);
+        // an inserted A next to the T run lengthens no run of A here (the run is the A itself)
+        assert_eq!(hp_run(rf, 100, &cl, &[2]), 0);
+        assert_eq!(hp_run(rf, 100, &cl, &[3]), 0);
+    }
+
+    #[test]
+    fn banded_hmm_equals_full_hmm_when_the_band_covers_everything() {
+        use super::{HapMask, ReadRows, hmm_f64, hmm_banded_f32};
+        let hap = b"ACGTTGCATTTTTTTTGACCAGTAGGCTAGCTAACGTAGCTAGCTTTGACG";
+        let read = b"TTGCATTTTTTTGACCAGTAGGCTAGCTAACG"; // one T fewer than the haplotype
+        let q = vec![30u8; read.len()];
+        let gq = vec![45.0f64; read.len() + 1];
+        let rr = ReadRows::new(read, &q, &gq);
+        let h = HapMask::new(hap);
+        let full = hmm_f64(&rr, &h);
+        let wide = hmm_banded_f32(&rr, &h, 3, hap.len() + read.len());
+        assert!((full - wide).abs() < 1e-3, "{full} {wide}");
+        // a band of 8 around the read's true start (offset 3) keeps the dominant path
+        let narrow = hmm_banded_f32(&rr, &h, 3, 8);
+        assert!((full - narrow).abs() < 0.05, "{full} {narrow}");
     }
 }
 
