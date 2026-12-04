@@ -3,7 +3,7 @@
 //! Stufe 1 (dieser Stand): SNVs und kleine Indels mit einem Haplotyp-Caller nach dem Vorbild von
 //! GATK HaplotypeCaller (Kandidaten aus den Alignments, lokale De-Bruijn-Assemblierung, Pair-HMM,
 //! diploide Genotypen), hervorgegangen aus dem Caller von brca12-wgs 2.0. Research use only.
-#![allow(clippy::needless_range_loop, clippy::large_enum_variant, clippy::type_complexity)]
+#![allow(clippy::needless_range_loop, clippy::large_enum_variant, clippy::type_complexity, clippy::collapsible_if)]
 mod assemble;
 mod caller;
 mod fasta;
