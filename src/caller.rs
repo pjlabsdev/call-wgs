@@ -984,6 +984,8 @@ fn dup_tract(rf: &[u8], off: u64, a: &Allele) -> usize {
     b - lo
 }
 
+static STRAND2_OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_STRAND2_OFF").is_ok_and(|v| v == "1"));
+
 static TRACT_JOIN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRACT_JOIN").is_ok_and(|v| v == "1"));
 
 /// How far a candidate pulls later candidates into its cluster: 40 bp past its end, and with
@@ -1428,7 +1430,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             // REF, while reads of the other strand cover the site against it, is a sequencing artifact
             // (homopolymer phasing); the genotypes with it are dropped
             let first = gts.iter().cloned().max_by(|a, b| a.2.partial_cmp(&b.2).unwrap()).unwrap();
-            if first.0 != 0 && first.0 != first.1 {
+            if first.0 != 0 && first.0 != first.1 && !*STRAND2_OFF {
                 for (a, b) in [(first.0, first.1), (first.1, first.0)] {
                     let (mut sf, mut sr, mut nf, mut nr) = (0u32, 0u32, 0u32, 0u32);
                     for (r, v) in rds.iter().zip(&la) {
