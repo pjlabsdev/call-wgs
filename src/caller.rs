@@ -990,6 +990,8 @@ static ASM_CLIPS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::e
 // CALLWGS_ASM_KMORE=1: k-mer sizes up to 85 when 25-55 all give cycles (VNTRs with long units)
 static ASM_KMORE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_ASM_KMORE").is_ok_and(|v| v == "1"));
 
+static CAND_AF: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CAND_AF").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+
 static TRACT_JOIN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRACT_JOIN").is_ok_and(|v| v == "1"));
 
 /// How far a candidate pulls later candidates into its cluster: 40 bp past its end, and with
@@ -1030,6 +1032,40 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
     let lo = start.saturating_sub(p.window_margin);
     let hi = end + p.window_margin;
     let mut keys: Vec<Allele> = cands.keys().filter(|a| a.pos >= lo && a.pos < hi && a.pos >= off + p.flank as u64 && a.pos + (a.r#ref.len() + p.flank) as u64 <= off + rf.len() as u64).cloned().collect();
+    // CALLWGS_CAND_AF=x: substitutions seen in fewer than x of the fragments covering them are
+    // sequencing noise for a germline caller; they open no cluster and add no haplotypes
+    if *CAND_AF > 0.0 {
+        let mut dd = vec![0i32; rf.len() + 1];
+        for r in rs {
+            let (a, b) = (r.start.max(off) - off, r.end.max(off) - off);
+            let (a, b) = ((a as usize).min(rf.len()), (b as usize).min(rf.len()));
+            if a < b {
+                dd[a] += 1;
+                dd[b] -= 1;
+            }
+        }
+        let mut depth = vec![0u32; rf.len()];
+        let mut c = 0i32;
+        for i in 0..rf.len() {
+            c += dd[i];
+            depth[i] = c.max(0) as u32;
+        }
+        // substitutions near an indel candidate stay: in repeats they hold reads that would
+        // otherwise count for the reference (homozygous homopolymer deletions turned 0/1)
+        let mut indel_pos: Vec<u64> = keys.iter().filter(|a| a.r#ref.len() != a.alt.len()).map(|a| a.pos).collect();
+        indel_pos.sort();
+        keys.retain(|a| {
+            if a.r#ref.len() != 1 || a.alt.len() != 1 {
+                return true;
+            }
+            let k = indel_pos.partition_point(|&x| x + 60 < a.pos);
+            if k < indel_pos.len() && indel_pos[k] <= a.pos + 60 {
+                return true;
+            }
+            let d = depth[(a.pos - off) as usize].max(1) as f64;
+            cands[a].0 as f64 >= *CAND_AF * d
+        });
+    }
     keys.sort();
     // clusters of candidates
     let mut clusters: Vec<Vec<Allele>> = vec![];
@@ -1041,7 +1077,9 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
     }
     clusters.retain(|c| c[0].pos >= start && c[0].pos < end);
     let mut calls = vec![];
+    let n_calls = std::cell::Cell::new(0usize);
     for cl0 in clusters {
+        let _g = prof::ClusterGuard::new(&n_calls);
         // alignment candidates: the best supported 5 of a cluster form all combinations
         let mut cl = cl0.clone();
         if cl.len() > 5 {
@@ -1574,6 +1612,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             }
             // SOR is reported but not used as a filter on its own: it removed real SNVs in HG001
             for (allele, alts, gt) in records {
+                n_calls.set(n_calls.get() + 1);
                 calls.push(Call {
                     chrom: chrom.to_string(),
                     allele,
@@ -1701,15 +1740,31 @@ mod stutter_tests {
 /// Time and counts per step (CALLWGS_PROFILE=1): 0 candidates, 1 assembly, 2 pair-HMM, 3 haplotypes.
 pub mod prof {
     use std::sync::atomic::{AtomicU64, Ordering};
-    static NS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
-    static N: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+    static NS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+    static N: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+    /// time of one cluster, booked as with or without a call (slots 8 and 9)
+    pub struct ClusterGuard<'a> {
+        t: std::time::Instant,
+        n0: usize,
+        n: &'a std::cell::Cell<usize>,
+    }
+    impl<'a> ClusterGuard<'a> {
+        pub fn new(n: &'a std::cell::Cell<usize>) -> Self {
+            ClusterGuard { t: std::time::Instant::now(), n0: n.get(), n }
+        }
+    }
+    impl Drop for ClusterGuard<'_> {
+        fn drop(&mut self) {
+            add(if self.n.get() > self.n0 { 9 } else { 8 }, self.t.elapsed(), 1);
+        }
+    }
     pub fn add(i: usize, d: std::time::Duration, n: u64) {
         NS[i].fetch_add(d.as_nanos() as u64, Ordering::Relaxed);
         N[i].fetch_add(n, Ordering::Relaxed);
     }
     pub fn report() {
         if std::env::var_os("CALLWGS_PROFILE").is_some() {
-            for (i, name) in ["candidates", "assembly", "pair-HMM (cells)", "pair-HMM reads", "fetch (reads)", "prepare", "cluster total", "fast-path reads"].iter().enumerate() {
+            for (i, name) in ["candidates", "assembly", "pair-HMM (cells)", "pair-HMM reads", "fetch (reads)", "prepare", "cluster total", "fast-path reads", "clusters without call", "clusters with call"].iter().enumerate() {
                 eprintln!("profile {name}: {:.1} s, n {}", NS[i].load(Ordering::Relaxed) as f64 / 1e9, N[i].load(Ordering::Relaxed));
             }
         }
