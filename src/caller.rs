@@ -1160,6 +1160,8 @@ static GT_MODEL: std::sync::LazyLock<Option<crate::gbdt::Model>> = std::sync::La
 });
 static GT_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_THR").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5));
 
+static KEEP12: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_KEEP12").is_ok_and(|v| v == "1"));
+
 static MAX_DEPTH: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MAX_DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
 static TRACT_JOIN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRACT_JOIN").is_ok_and(|v| v == "1"));
@@ -1685,7 +1687,12 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             let tot = mx + gts.iter().map(|g| 10f64.powf(g.2 - mx)).sum::<f64>().log10();
             let best = gts.iter().cloned().max_by(|a, b| a.2.partial_cmp(&b.2).unwrap()).unwrap();
             let (mut bx, mut by) = (best.0, best.1);
-            if let (Some(lc), true) = (&la_c, by != 0) {
+            // CALLWGS_KEEP12=1: the capped choice is meant against slipped reads turning 1/1 into 0/1;
+            // when the uncapped likelihoods already favour two different alleles despite their
+            // prior (het^2), the capping must not fold them back into one (HG003 chr20: 21 of 30
+            // indel genotype errors were true 1/2 in repeat tracts called 1/1 or 0/1)
+            let keep12 = *KEEP12 && bx != 0 && bx != by;
+            if let (Some(lc), true) = (&la_c, by != 0 && !keep12) {
                 let mut top = f64::NEG_INFINITY;
                 for &(x, y, _) in gts.iter().filter(|g| g.1 != 0) {
                     let prior = match (x, y) {

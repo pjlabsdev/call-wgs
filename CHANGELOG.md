@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `CALLWGS_KEEP12=1`: Favorisieren die ungekappten Likelihoods zwei verschiedene Allele (1/2), faltet die Stotter-Kappung sie nicht mehr auf ein Allel zusammen. chr20 mit beiden Modellen, Indel FN+FP: HG003 207→180, HG004 266→231, HG002 191→179; Q100 HG002 Indel F1 0,9291→0,9305; SNV gleich.
 - Gelerntes Ruf-Modell (`CALLWGS_MODEL=1`, Schwelle `CALLWGS_MODEL_THR`, 0,4) und Genotyp-Modell (`CALLWGS_GT_MODEL=1`, `CALLWGS_GT_THR`, 0,5): Gradient Boosting (`src/gbdt.rs`) über 27 Merkmale je Stelle, trainiert mit `call-wgs-validate train` auf HG002 chr20 (GIAB v4.2.1). Geprüft auf HG003/HG004 chr20 (FN+FP, beide Modelle): SNV 916→472 / 861→509, Indel 251→207 / 323→266. Modelle in `models/`.
 - `call-wgs-validate label` braucht `--fp-squash`: Stellen außerhalb der Benchmark-Bereiche bekommen keine Beschriftung.
 
