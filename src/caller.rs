@@ -73,7 +73,10 @@ pub const DEFAULT: Params =
              low_base_q: 18, long_clip: 20, assemble: true, max_haplotypes: 64, strand_support_min: 4, strand_other_min: 8, strand_fs: 20.0, strand_fs_two_alleles: 13.0, stutter_tract: 10, stutter_cap: 2.0, window_margin: 300 };
 
 fn usable(r: &Read, p: &Params) -> bool {
-    r.flags & 0x704 == 0 && r.mapq >= p.min_mapq && !r.seq.is_empty() && !r.cigar.is_empty()
+    // CALLWGS_SUPP=0: supplementary pieces of split reads are left out; the aligner splits a read at
+    // an insertion or a breakpoint, so the piece starts at the event and argues for the reference
+    let mask = if *NO_SUPP { 0xF04 } else { 0x704 };
+    r.flags & mask == 0 && r.mapq >= p.min_mapq && !r.seq.is_empty() && !r.cigar.is_empty()
 }
 
 /// left-normalise an indel (VCF style, with anchor base) against the reference `rf` (0-based at `off`)
@@ -294,6 +297,40 @@ fn clip_read(r: &mut Read) {
 
 /// GATK-style handling of overlapping mates: where both mates of a fragment cover a reference
 /// position and their bases disagree, the base quality of both is set to 0 (uninformative).
+static NO_SUPP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_SUPP").is_ok_and(|v| v == "0"));
+static FAST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_FAST").is_ok_and(|v| v == "1"));
+
+/// Reference position of query base `qa` when the bases qa..qb are aligned without gaps or clips.
+fn gapless_start(r: &Read, qa: usize, qb: usize) -> Option<u64> {
+    let (mut rp, mut qp) = (r.start, 0usize);
+    for &(op, len) in &r.cigar {
+        let l = len as usize;
+        match op {
+            Op::Match => {
+                if qa >= qp && qb <= qp + l {
+                    return Some(rp + (qa - qp) as u64);
+                }
+                rp += len as u64;
+                qp += l;
+            }
+            Op::Ins | Op::SoftClip => {
+                if qp + l > qa {
+                    return None;
+                }
+                qp += l;
+            }
+            Op::Del | Op::Skip => {
+                if qp > qa {
+                    return None;
+                }
+                rp += len as u64;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 static GT_CAP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
 static MATE_CAP: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MATE_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
@@ -925,6 +962,9 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
         let t_h = std::time::Instant::now();
         let cells: u64 = rds.iter().map(|r| r.seq.len() as u64).sum::<u64>() * seqs.iter().map(|h| h.len() as u64).sum::<u64>();
         let masks: Vec<HapMask> = seqs.iter().map(|h| HapMask::new(h)).collect();
+        let fast_ok = *FAST
+            && cl.iter().all(|a| a.r#ref.len() == 1 && a.alt.len() == 1)
+            && cl.iter().map(|a| tract_len(rf, (a.pos - off) as usize, 1)).max().unwrap_or(0) < 8;
         let lik: Vec<Vec<f64>> = rds
             .iter()
             .zip(&quals)
@@ -934,6 +974,28 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     Some((ta, tb)) => query_range(r, ta, tb),
                     None => (0, r.seq.len()),
                 };
+                // fast path (CALLWGS_FAST=1): substitutions only, outside tandem repeats, and the read
+                // aligned without gaps or clips over the scored bases: the gapless path dominates the
+                // pair-HMM sum, so the likelihood is the product of the base emissions along it
+                if fast_ok {
+                    if let Some(start) = gapless_start(r, qa, qb) {
+                        if start >= ws && start + (qb - qa) as u64 <= we {
+                            let o = (start - ws) as usize;
+                            return seqs
+                                .iter()
+                                .map(|h| {
+                                    let mut l = 0.0;
+                                    for k in qa..qb {
+                                        let e = 10f64.powf(-(q[k] as f64) / 10.0).min(0.75);
+                                        let (rb, hb) = (r.seq[k].to_ascii_uppercase(), h[o + k - qa]);
+                                        l += if rb == hb || rb == b'N' || hb == b'N' { (1.0 - e).log10() } else { (e / 3.0).log10() };
+                                    }
+                                    l
+                                })
+                                .collect();
+                        }
+                    }
+                }
                 let rr = ReadRows::new(&r.seq[qa..qb], &q[qa..qb], &gq[qa..qb]);
                 masks.iter().map(|h| pair_hmm(&rr, h)).collect()
             })
