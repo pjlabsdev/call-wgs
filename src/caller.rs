@@ -1169,6 +1169,8 @@ static GT_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| std::env::
 
 static KEEP12: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_KEEP12").is_ok_and(|v| v == "1"));
 
+static STRAND_ML: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_STRAND_ML").is_ok_and(|v| v == "1"));
+
 static MAX_DEPTH: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MAX_DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
 static TRACT_JOIN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRACT_JOIN").is_ok_and(|v| v == "1"));
@@ -1515,6 +1517,11 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
         // covers the site with reads against it is a sequencing artifact (e.g. phasing errors after a
         // long homopolymer); haplotypes containing it are not considered
         let mut artifact = vec![false; cl.len()];
+        // CALLWGS_STRAND_ML=1: one-strand alleles stay in, their strand test is a feature of the
+        // learned model instead (HG003 chr20: 47 of 276 missed SNVs had alt reads on one strand only).
+        // Measured 4.12. (model retrained with the feature): HG003 +19 TP / +23 FP, HG004 +8 / +13,
+        // no gain; off
+        let mut art_score = vec![0f64; cl.len()];
         for i in 0..cl.len() {
             let (mut sf, mut sr, mut nf, mut nr) = (0u32, 0u32, 0u32, 0u32);
             for (k, l) in lik.iter().enumerate() {
@@ -1529,7 +1536,10 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             }
             let one_sided = (sf == 0 && nf >= p.strand_other_min && sr >= p.strand_support_min)
                 || (sr == 0 && nr >= p.strand_other_min && sf >= p.strand_support_min);
-            if one_sided && -10.0 * fisher(nf, nr, sf, sr).max(1e-300).log10() > p.strand_fs {
+            if one_sided {
+                art_score[i] = -10.0 * fisher(nf, nr, sf, sr).max(1e-300).log10();
+            }
+            if one_sided && -10.0 * fisher(nf, nr, sf, sr).max(1e-300).log10() > p.strand_fs && !*STRAND_ML {
                 artifact[i] = true;
             }
         }
@@ -1850,6 +1860,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     cap(l00), cap(lhet), cap(lhom), cap(l12),
                     af_ as f32 / ada.max(1) as f32, clipped, (ce1 - cs1) as f32, k as f32,
                     (rds.len() as u32 - adr - ada) as f32,
+                    site.iter().map(|&a| art_score[a]).fold(0.0, f64::max).min(1000.0) as f32,
                 ]
             } else {
                 vec![]
