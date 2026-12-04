@@ -45,6 +45,8 @@ pub struct Call {
     pub gq: u32,
     pub ad: (u32, u32),
     pub dp: u32,
+    /// features for a learned call model (CALLWGS_FEATURES=1), written as INFO FT
+    pub feat: Vec<f32>,
 }
 
 pub struct Params {
@@ -1139,6 +1141,11 @@ static ASM_KMORE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::e
 
 static CAND_AF: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CAND_AF").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
 
+static FEATURES: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_FEATURES").is_ok_and(|v| v == "1"));
+static MIN_QUAL: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MIN_QUAL").ok().and_then(|v| v.parse().ok()).unwrap_or(10.0));
+
+static MAX_DEPTH: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MAX_DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+
 static TRACT_JOIN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRACT_JOIN").is_ok_and(|v| v == "1"));
 
 /// How far a candidate pulls later candidates into its cluster: 40 bp past its end, and with
@@ -1393,7 +1400,14 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             None => (ws, we),
         };
         let seqs: Vec<Vec<u8>> = haps.iter().map(|h| haplotype(rf, off, ws, we, &h.iter().map(|&i| &cl[i]).collect::<Vec<_>>())).collect();
-        let rds: Vec<&Read> = near(rs, cs, ce).iter().filter(|r| r.start < ce && r.end > cs).collect();
+        let mut rds: Vec<&Read> = near(rs, cs, ce).iter().filter(|r| r.start < ce && r.end > cs).collect();
+        // CALLWGS_MAX_DEPTH=N: a cluster under more than N reads (collapsed repeats, satellites) is
+        // genotyped from N evenly spaced reads; the pair-HMM cost there grew with depth squared
+        // (reads x haplotypes from those reads)
+        if *MAX_DEPTH > 0 && rds.len() > *MAX_DEPTH {
+            let n = rds.len();
+            rds = (0..*MAX_DEPTH).map(|k| rds[k * n / *MAX_DEPTH]).collect();
+        }
         if rds.is_empty() {
             continue;
         }
@@ -1673,12 +1687,27 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             if std::env::var("CALLWGS_DEBUG_POS").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|d| site.iter().any(|&a| cl[a].pos + 1 == d)) {
                 eprintln!("sigs {sigs:?} gts {gts:?} artifact {artifact:?}");
             }
-            if by == 0 {
-                continue;
-            }
             let qual = (-10.0 * (gts[0].2 - tot)).min(10000.0);
+            // CALLWGS_FEATURES=1: also sites down to CALLWGS_MIN_QUAL (and sites whose best genotype
+            // is 0/0 there, with their best non-reference genotype) are written, filtered
+            // LowQual/RefCall, so that a learned model can rescue them
+            let mut extra_filter: Option<&str> = None;
+            if by == 0 {
+                if !(*FEATURES && qual >= *MIN_QUAL) {
+                    continue;
+                }
+                let nr = gts.iter().filter(|g| g.1 != 0).cloned().max_by(|a, b| a.2.partial_cmp(&b.2).unwrap());
+                match nr {
+                    Some(g) => (bx, by) = (g.0, g.1),
+                    None => continue,
+                }
+                extra_filter = Some("RefCall");
+            }
             if qual < p.call_qual {
-                continue;
+                if !(*FEATURES && qual >= *MIN_QUAL) {
+                    continue;
+                }
+                extra_filter.get_or_insert("LowQual");
             }
             let mut sorted: Vec<f64> = gts.iter().map(|g| g.2).collect();
             sorted.sort_by(|a, b| b.partial_cmp(a).unwrap());
@@ -1765,6 +1794,36 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                 filters.push("FS");
             }
             // SOR is reported but not used as a filter on its own: it removed real SNVs in HG001
+            if let Some(x) = extra_filter {
+                filters.insert(0, x);
+            }
+            let feat: Vec<f32> = if *FEATURES {
+                let lk = |f: &dyn Fn(&(usize, usize, f64)) -> bool| gts.iter().filter(|g| f(g)).map(|g| g.2).fold(f64::NEG_INFINITY, f64::max);
+                let top = gts.iter().map(|g| g.2).fold(f64::NEG_INFINITY, f64::max);
+                let l00 = lk(&|g| g.0 == 0 && g.1 == 0) - top;
+                let lhet = lk(&|g| g.0 == 0 && g.1 != 0) - top;
+                let lhom = lk(&|g| g.0 != 0 && g.0 == g.1) - top;
+                let l12 = lk(&|g| g.0 != 0 && g.0 != g.1) - top;
+                let nmq = rds.len().max(1) as f32;
+                let mq_mean = rds.iter().map(|r| r.mapq as f32).sum::<f32>() / nmq;
+                let mq_low = rds.iter().filter(|r| r.mapq < 40).count() as f32 / nmq;
+                let clipped = rds.iter().filter(|r| r.cigar.first().is_some_and(|c| c.0 == Op::SoftClip && c.1 >= 20) || r.cigar.last().is_some_and(|c| c.0 == Op::SoftClip && c.1 >= 20)).count() as f32 / nmq;
+                let a0 = &sigs[by - 1];
+                let dlen: i64 = a0.iter().map(|&e| cl[e].alt.len() as i64 - cl[e].r#ref.len() as i64).sum();
+                let (cs1, ce1) = (cl.iter().map(|a| a.pos).min().unwrap(), cl.iter().map(|a| a.pos + a.r#ref.len() as u64).max().unwrap());
+                let cap = |x: f64| x.max(-100.0) as f32;
+                vec![
+                    qual as f32, gq as f32, if bx == 0 { 0.0 } else if bx == by { 1.0 } else { 2.0 },
+                    adr as f32, ada as f32, rds.len() as f32, ada as f32 / (adr + ada).max(1) as f32, qd as f32, fs as f32, so as f32,
+                    indel as u8 as f32, dlen as f32, tract as f32, hp_run(rf, off, &cl, &site) as f32,
+                    mq_mean, mq_low, cl.len() as f32, haps.len() as f32,
+                    cap(l00), cap(lhet), cap(lhom), cap(l12),
+                    af_ as f32 / ada.max(1) as f32, clipped, (ce1 - cs1) as f32, k as f32,
+                    (rds.len() as u32 - adr - ada) as f32,
+                ]
+            } else {
+                vec![]
+            };
             for (allele, alts, gt) in records {
                 n_calls.set(n_calls.get() + 1);
                 calls.push(Call {
@@ -1779,6 +1838,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     filter: if filters.is_empty() { "PASS".into() } else { filters.join(";") },
                     fs,
                     sor: so,
+                    feat: feat.clone(),
                 });
             }
         }
@@ -1796,6 +1856,11 @@ pub fn write_vcf_header(f: &mut dyn std::io::Write, sample: &str, contigs: &[(St
     }
     writeln!(f, "##FILTER=<ID=QD,Description=\"QUAL / alt reads < 2\">")?;
     writeln!(f, "##FILTER=<ID=FS,Description=\"FS > 60 (SNV) or > 200 (indel)\">")?;
+    if *FEATURES {
+        writeln!(f, "##FILTER=<ID=LowQual,Description=\"QUAL below the call threshold (CALLWGS_FEATURES)\">")?;
+        writeln!(f, "##FILTER=<ID=RefCall,Description=\"best genotype 0/0, best non-reference genotype shown (CALLWGS_FEATURES)\">")?;
+        writeln!(f, "##INFO=<ID=FT,Number=.,Type=Float,Description=\"features for a learned call model\">")?;
+    }
     writeln!(f, "##INFO=<ID=FS,Number=1,Type=Float,Description=\"Phred-scaled Fisher exact test for strand bias\">")?;
     writeln!(f, "##INFO=<ID=SOR,Number=1,Type=Float,Description=\"Strand odds ratio (GATK)\">")?;
     writeln!(f, "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">")?;
@@ -1818,8 +1883,9 @@ pub fn write_vcf_records(f: &mut dyn std::io::Write, calls: &[Call]) -> io::Resu
         };
         writeln!(
             f,
-            "{}\t{}\t.\t{}\t{}\t{:.2}\t{}\tFS={:.3};SOR={:.3}\tGT:AD:DP:GQ\t{}/{}:{}:{}:{}",
+            "{}\t{}\t.\t{}\t{}\t{:.2}\t{}\tFS={:.3};SOR={:.3}{}\tGT:AD:DP:GQ\t{}/{}:{}:{}:{}",
             c.chrom, c.allele.pos + 1, String::from_utf8_lossy(&c.allele.r#ref), alt, c.qual, c.filter, c.fs, c.sor,
+            if c.feat.is_empty() { String::new() } else { format!(";FT={}", c.feat.iter().map(|x| format!("{x:.4}")).collect::<Vec<_>>().join(",")) },
             c.gt.0, c.gt.1, ad, c.dp, c.gq
         )?;
     }
