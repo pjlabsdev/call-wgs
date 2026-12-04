@@ -294,6 +294,9 @@ fn clip_read(r: &mut Read) {
 
 /// GATK-style handling of overlapping mates: where both mates of a fragment cover a reference
 /// position and their bases disagree, the base quality of both is set to 0 (uninformative).
+static GT_CAP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+static MATE_CAP: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MATE_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+
 fn adjust_overlapping_mates(rs: &mut [Read]) {
     let mut by_name: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
     for (i, r) in rs.iter().enumerate() {
@@ -337,6 +340,16 @@ fn adjust_overlapping_mates(rs: &mut [Read]) {
                 if ba != bb {
                     changes.push((a, qa, 0));
                     changes.push((b, qb, 0));
+                } else if *MATE_CAP > 0 {
+                    // agreeing mates are one molecule: as GATK, each base is capped at half the PCR
+                    // error quality (Q45 / 2), so the fragment counts about once, not twice
+                    let (x, y) = (rs[a].qual[qa], rs[b].qual[qb]);
+                    if x > *MATE_CAP {
+                        changes.push((a, qa, *MATE_CAP as usize));
+                    }
+                    if y > *MATE_CAP {
+                        changes.push((b, qb, *MATE_CAP as usize));
+                    }
                 }
             }
         }
@@ -1028,7 +1041,18 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             let tract = site.iter().map(|&a| tract_len(rf, (cl[a].pos - off) as usize, cl[a].r#ref.len())).max().unwrap_or(0);
             let cap = std::env::var("CALLWGS_STUTTER_CAP").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(p.stutter_cap);
             // used only to choose among the non-reference genotypes (0/1 or 1/1), never for calling
-            let la_c: Option<Vec<Vec<f64>>> = (all_indel && tract >= p.stutter_tract && cap > 0.0).then(|| {
+            // CALLWGS_GT_CAP: at SNV sites, a read argues at most this much (log10) against an allele
+            // when choosing among the non-reference genotypes (a few reads of the other allele at a
+            // homozygous site come from mismapping or contamination, not from a second allele)
+            let stutter = all_indel && tract >= p.stutter_tract && cap > 0.0;
+            let all_snv = sigs.iter().all(|sg| sg.iter().all(|&e| cl[e].r#ref.len() == cl[e].alt.len()));
+            let cap = match (stutter, *GT_CAP > 0.0 && all_snv) {
+                (true, true) => cap.min(*GT_CAP),
+                (true, false) => cap,
+                (false, true) => *GT_CAP,
+                (false, false) => 0.0,
+            };
+            let la_c: Option<Vec<Vec<f64>>> = (cap > 0.0).then(|| {
                 la.iter()
                     .map(|v| {
                         let mx = v.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
