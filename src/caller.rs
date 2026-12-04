@@ -1,0 +1,1300 @@
+//! Small-variant caller for the BRCA1/BRCA2 regions (SNVs and indels), built like the core of GATK
+//! HaplotypeCaller without de-novo assembly. Research use only.
+//!
+//! 1. Reads: MAPQ >= 20; secondary, duplicate and QC-fail records skipped. Clipped as GATK and 1.1:
+//!    bases past the fragment end (adapter), low-quality ends (< Q10), poly-G read-through tails.
+//!    Where two mates of a fragment overlap and disagree, both bases get quality 0.
+//! 2. Candidates from the alignments: mismatches with base quality >= 10, insertions and deletions
+//!    (left-normalised), kept with >= 2 supporting fragments; candidates closer than 40 bp form a
+//!    cluster (at most the 5 best supported), and every combination of non-overlapping candidates
+//!    of a cluster is a haplotype.
+//! 3. Every read over a cluster is aligned to every haplotype with a pair-HMM (global in the read,
+//!    local in the haplotype): base qualities as error rates (below Q18 counted as Q6, capped at
+//!    MAPQ, as GATK), gap open from GATK's CONSERVATIVE PCR indel model (Q40, lower in repeats of the
+//!    read), gap continuation Q10; soft clips of 20 or more bases are uninformative.
+//! 4. An allele supported only by reads of one strand while reads of the other strand cover it
+//!    against it (Fisher > Q20) is an artifact (homopolymer phasing errors); its haplotypes go.
+//! 5. Overlapping alleles form a site; per site the read likelihoods are marginalised over the
+//!    haplotypes (best haplotype with the allele, without it), as GATK, and the diploid genotypes are
+//!    scored with GATK's priors (heterozygosity 0.001 SNV, 1.25e-4 indel). QUAL = phred
+//!    P(0/0 | reads); called when QUAL >= 30 and the best genotype is not 0/0; two different alleles
+//!    at one site give one record with genotype 1/2.
+//! 6. Filters as GATK hard filters: QD < 2, FS > 60 (SNV) / > 200 (indel); SOR only reported.
+use crate::assemble;
+use crate::reads::{Op, Read};
+use std::collections::HashMap;
+use std::io;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Allele {
+    pub pos: u64, // 0-based position of the first REF base (VCF POS - 1)
+    pub r#ref: Vec<u8>,
+    pub alt: Vec<u8>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Call {
+    pub chrom: String,
+    pub allele: Allele,
+    pub alt2: Option<Vec<u8>>, // second ALT of a multi-allelic record (genotype 1/2)
+    pub filter: String,
+    pub fs: f64,
+    pub sor: f64,
+    pub qual: f64,
+    pub gt: (u8, u8),
+    pub gq: u32,
+    pub ad: (u32, u32),
+    pub dp: u32,
+}
+
+pub struct Params {
+    pub min_mapq: u8,
+    pub min_base_q: u8,
+    pub min_support: u32,
+    pub call_qual: f64,
+    pub het_snv: f64,
+    pub het_indel: f64,
+    pub flank: usize,
+    pub low_base_q: u8,
+    pub long_clip: u32,
+    pub assemble: bool,          // local de-novo assembly of every cluster window
+    pub max_haplotypes: usize,   // haplotypes per cluster at most (combinations first)          // soft clips of at least this length are uninformative          // base qualities below this count as Q6 in the pair-HMM (GATK: 18)
+    pub strand_support_min: u32, // one-strand allele: at least this many supporting reads,
+    pub strand_other_min: u32,   // at least this many reads of the other strand against it,
+    pub strand_fs: f64,          // and Fisher strand test above this (phred)
+    pub strand_fs_two_alleles: f64, // the same test for one allele of a 1/2 genotype (p < 0.05)
+    pub stutter_tract: usize,    // indel sites in repeat tracts of at least this length (bp)
+    pub stutter_cap: f64,        // get per-read evidence capped at this (log10)
+    pub window_margin: u64,      // candidates this far beyond a window still join its clusters
+}
+
+pub const DEFAULT: Params =
+    Params { min_mapq: 20, min_base_q: 10, min_support: 2, call_qual: 30.0, het_snv: 1e-3, het_indel: 1.25e-4, flank: 150,
+             low_base_q: 18, long_clip: 20, assemble: true, max_haplotypes: 64, strand_support_min: 4, strand_other_min: 8, strand_fs: 20.0, strand_fs_two_alleles: 13.0, stutter_tract: 10, stutter_cap: 2.0, window_margin: 300 };
+
+fn usable(r: &Read, p: &Params) -> bool {
+    r.flags & 0x704 == 0 && r.mapq >= p.min_mapq && !r.seq.is_empty() && !r.cigar.is_empty()
+}
+
+/// left-normalise an indel (VCF style, with anchor base) against the reference `rf` (0-based at `off`)
+fn normalise(mut a: Allele, rf: &[u8], off: u64) -> Allele {
+    loop {
+        // trim a common last base
+        if a.r#ref.len() > 1 && a.alt.len() > 1 && a.r#ref.last() == a.alt.last() {
+            a.r#ref.pop();
+            a.alt.pop();
+            continue;
+        }
+        // shift left when the last bases are equal and one allele would become empty
+        if a.r#ref.last() == a.alt.last() && (a.r#ref.len() == 1 || a.alt.len() == 1) && a.pos > off {
+            let prev = rf[(a.pos - 1 - off) as usize];
+            a.pos -= 1;
+            a.r#ref.pop();
+            a.alt.pop();
+            a.r#ref.insert(0, prev);
+            a.alt.insert(0, prev);
+            continue;
+        }
+        break;
+    }
+    // trim common leading bases beyond the anchor
+    while a.r#ref.len() > 1 && a.alt.len() > 1 && a.r#ref[0] == a.alt[0] && a.r#ref[1] == a.alt[1] {
+        a.r#ref.remove(0);
+        a.alt.remove(0);
+        a.pos += 1;
+    }
+    a
+}
+
+/// candidate alleles with the number of supporting fragments
+fn candidates(reads: &[Read], rf: &[u8], off: u64, p: &Params) -> HashMap<Allele, (u32, Vec<Vec<u8>>)> {
+    let mut out: HashMap<Allele, (u32, Vec<Vec<u8>>)> = HashMap::new();
+    for r in reads {
+        let mut events: Vec<Allele> = vec![];
+        let (mut rp, mut qp) = (r.start, 0usize);
+        for &(op, len) in &r.cigar {
+            let len = len as usize;
+            match op {
+                Op::Match => {
+                    for k in 0..len {
+                        let ri = rp + k as u64;
+                        if ri < off || (ri - off) as usize >= rf.len() || qp + k >= r.seq.len() {
+                            continue;
+                        }
+                        let (rb, qb) = (rf[(ri - off) as usize].to_ascii_uppercase(), r.seq[qp + k].to_ascii_uppercase());
+                        if rb != qb && qb != b'N' && rb != b'N' && r.qual.get(qp + k).copied().unwrap_or(0) >= p.min_base_q {
+                            events.push(Allele { pos: ri, r#ref: vec![rb], alt: vec![qb] });
+                        }
+                    }
+                    rp += len as u64;
+                    qp += len;
+                }
+                Op::Ins => {
+                    if rp > off && ((rp - off) as usize) <= rf.len() && qp > 0 {
+                        let anchor = rf[(rp - 1 - off) as usize].to_ascii_uppercase();
+                        let mut alt = vec![anchor];
+                        alt.extend(r.seq[qp..(qp + len).min(r.seq.len())].iter().map(|b| b.to_ascii_uppercase()));
+                        events.push(normalise(Allele { pos: rp - 1, r#ref: vec![anchor], alt }, rf, off));
+                    }
+                    qp += len;
+                }
+                Op::Del => {
+                    if rp > off && ((rp - off) as usize + len) <= rf.len() {
+                        let s = (rp - 1 - off) as usize;
+                        let refb: Vec<u8> = rf[s..s + 1 + len].iter().map(|b| b.to_ascii_uppercase()).collect();
+                        events.push(normalise(Allele { pos: rp - 1, r#ref: refb.clone(), alt: vec![refb[0]] }, rf, off));
+                    }
+                    rp += len as u64;
+                }
+                Op::Skip => rp += len as u64,
+                Op::SoftClip => qp += len,
+                _ => {}
+            }
+        }
+        for e in events {
+            let ent = out.entry(e).or_insert((0, vec![]));
+            if !ent.1.iter().any(|n| n == &r.name) {
+                ent.1.push(r.name.clone());
+                ent.0 += 1;
+            }
+        }
+    }
+    out.retain(|_, v| v.0 >= p.min_support);
+    out
+}
+
+/// Read clean-up before calling, as GATK HaplotypeCaller (and brca12-wgs 1.1) do: bases past the
+/// fragment end (adapter read-through, from the insert size), low-quality ends (base quality < 10)
+/// and soft-clipped poly-G read-through tails of two-colour chemistry (1.1: brca12_clip_polyg.py)
+/// are removed from the read.
+fn clip_read(r: &mut Read) {
+    let n = r.seq.len();
+    if n == 0 {
+        return;
+    }
+    let (mut a, mut b) = (0usize, n);
+    // query index of a reference position (first query base at or after it)
+    let qpos_of = |r: &Read, refpos: u64| -> usize {
+        let (mut rp, mut qp) = (r.start, 0usize);
+        for &(op, len) in &r.cigar {
+            let l = len as u64;
+            match op {
+                Op::Match => {
+                    if refpos < rp + l {
+                        return qp + refpos.saturating_sub(rp) as usize;
+                    }
+                    rp += l;
+                    qp += len as usize;
+                }
+                Op::Ins | Op::SoftClip => qp += len as usize,
+                Op::Del | Op::Skip => {
+                    if refpos < rp + l {
+                        return qp;
+                    }
+                    rp += l;
+                }
+                _ => {}
+            }
+        }
+        qp
+    };
+    // adapter: forward read past mate start + |insert|, reverse read before its mate's start
+    if r.flags & 0x1 != 0 && r.flags & 0x8 == 0 && r.mate_tid == r.tid && r.tlen != 0 && r.mate_start >= 0 {
+        if r.flags & 0x10 == 0 {
+            let frag_end = r.start + r.tlen.unsigned_abs();
+            if frag_end < r.end {
+                b = b.min(qpos_of(r, frag_end));
+            }
+        } else {
+            let ms = r.mate_start as u64;
+            if ms > r.start {
+                a = a.max(qpos_of(r, ms));
+            }
+        }
+    }
+    // poly-G (C on reverse reads) soft-clipped tail at the sequencing 3' end
+    let rev = r.flags & 0x10 != 0;
+    if !rev {
+        if let Some(&(Op::SoftClip, k)) = r.cigar.last() {
+            let k = k as usize;
+            let tail = &r.seq[n - k..(n - k + 10).min(n)];
+            if k >= 5 && tail.iter().filter(|&&x| x == b'G' || x == b'g').count() as f64 >= 0.8 * tail.len() as f64 {
+                b = b.min(n - k);
+            }
+        }
+    } else if let Some(&(Op::SoftClip, k)) = r.cigar.first() {
+        let k = k as usize;
+        let head = &r.seq[k.saturating_sub(10)..k];
+        if k >= 5 && head.iter().filter(|&&x| x == b'C' || x == b'c').count() as f64 >= 0.8 * head.len() as f64 {
+            a = a.max(k);
+        }
+    }
+    // low-quality ends
+    while a < b && r.qual.get(a).is_some_and(|&q| q < 10) {
+        a += 1;
+    }
+    while b > a && r.qual.get(b - 1).is_some_and(|&q| q < 10) {
+        b -= 1;
+    }
+    if a == 0 && b == n {
+        return;
+    }
+    if a >= b {
+        r.seq.clear();
+        r.qual.clear();
+        r.cigar.clear();
+        return;
+    }
+    // new CIGAR over query bases a..b; the start moves by the reference bases before a
+    let mut cig: Vec<(Op, u32)> = vec![];
+    let (mut qp, mut rp) = (0usize, r.start);
+    let mut new_start = None;
+    for &(op, len) in &r.cigar {
+        let l = len as usize;
+        let (cq, cr) = match op {
+            Op::Match => (true, true),
+            Op::Ins | Op::SoftClip => (true, false),
+            Op::Del | Op::Skip => (false, true),
+            _ => (false, false),
+        };
+        if cq {
+            let s0 = qp.max(a);
+            let e0 = (qp + l).min(b);
+            if e0 > s0 {
+                if new_start.is_none() {
+                    new_start = Some(rp + if cr { (s0 - qp) as u64 } else { 0 });
+                }
+                cig.push((op, (e0 - s0) as u32));
+            }
+            qp += l;
+            if cr {
+                rp += l as u64;
+            }
+        } else if cr {
+            // a deletion inside the kept part stays, at the edges it goes
+            if qp > a && qp < b {
+                cig.push((op, len));
+            }
+            rp += l as u64;
+        }
+    }
+    while matches!(cig.last(), Some((Op::Del | Op::Skip | Op::Ins, _))) {
+        cig.pop();
+    }
+    while matches!(cig.first(), Some((Op::Del | Op::Skip, _))) {
+        cig.remove(0);
+    }
+    let span: u64 = cig.iter().filter(|(o, _)| matches!(o, Op::Match | Op::Del | Op::Skip)).map(|&(_, l)| l as u64).sum();
+    r.start = new_start.unwrap_or(r.start);
+    r.end = r.start + span;
+    r.seq = r.seq[a..b].to_vec();
+    r.qual = r.qual[a..b].to_vec();
+    r.cigar = cig;
+}
+
+/// GATK-style handling of overlapping mates: where both mates of a fragment cover a reference
+/// position and their bases disagree, the base quality of both is set to 0 (uninformative).
+fn adjust_overlapping_mates(rs: &mut [Read]) {
+    let mut by_name: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
+    for (i, r) in rs.iter().enumerate() {
+        if r.flags & 0x900 == 0 {
+            by_name.entry(r.name.clone()).or_default().push(i);
+        }
+    }
+    let ref_to_query = |r: &Read| -> HashMap<u64, usize> {
+        let mut m = HashMap::new();
+        let (mut rp, mut qp) = (r.start, 0usize);
+        for &(op, len) in &r.cigar {
+            let len = len as usize;
+            match op {
+                Op::Match => {
+                    for k in 0..len {
+                        m.insert(rp + k as u64, qp + k);
+                    }
+                    rp += len as u64;
+                    qp += len;
+                }
+                Op::Ins | Op::SoftClip => qp += len,
+                Op::Del | Op::Skip => rp += len as u64,
+                _ => {}
+            }
+        }
+        m
+    };
+    for idx in by_name.values().filter(|v| v.len() == 2) {
+        let (a, b) = (idx[0], idx[1]);
+        if rs[a].tid != rs[b].tid || rs[a].start >= rs[b].end || rs[b].start >= rs[a].end {
+            continue;
+        }
+        let (ma, mb) = (ref_to_query(&rs[a]), ref_to_query(&rs[b]));
+        let mut changes: Vec<(usize, usize, usize)> = vec![]; // (which read, query pos, new qual) encoded
+        for (pos, &qa) in &ma {
+            if let Some(&qb) = mb.get(pos) {
+                let (ba, bb) = (rs[a].seq.get(qa).copied(), rs[b].seq.get(qb).copied());
+                if ba.is_none() || bb.is_none() {
+                    continue;
+                }
+                if ba != bb {
+                    changes.push((a, qa, 0));
+                    changes.push((b, qb, 0));
+                }
+            }
+        }
+        for (r, q, v) in changes {
+            if let Some(x) = rs[r].qual.get_mut(q) {
+                *x = v as u8;
+            }
+        }
+    }
+}
+
+/// log10 P(read | haplotype) with a pair-HMM (global in the read, local in the haplotype), GATK style
+/// GATK's PCR indel error model (CONSERVATIVE, the HaplotypeCaller default): gap-open quality per
+/// read position from the tandem repeat around it in the read, Q = max(10, round(41 - e^(L/3pi))),
+/// L = repeat units (unit 1-8 bases) capped at 20; Q40 outside repeats, about Q33 in long ones.
+fn gap_open_quals(read: &[u8]) -> Vec<f64> {
+    let n = read.len();
+    let up = |b: u8| b.to_ascii_uppercase();
+    (0..n)
+        .map(|i| {
+            // repeat unit ending at i (backward) with more than one copy, the shortest first
+            let mut best: Option<(usize, usize)> = None; // (unit length, copies backward)
+            for u in 1..=8usize {
+                if i + 1 < u {
+                    break;
+                }
+                let unit = &read[i + 1 - u..=i];
+                let mut copies = 1;
+                while i + 1 >= u * (copies + 1) && read[i + 1 - u * (copies + 1)..i + 1 - u * copies].iter().zip(unit).all(|(a, b)| up(*a) == up(*b)) {
+                    copies += 1;
+                }
+                if copies > 1 {
+                    best = Some((u, copies));
+                    break;
+                }
+            }
+            let (u, back) = best.unwrap_or((1, 1));
+            let unit = &read[i + 1 - u..=i];
+            let mut fwd = 0;
+            while i + 1 + u * (fwd + 1) <= n && read[i + 1 + u * fwd..i + 1 + u * (fwd + 1)].iter().zip(unit).all(|(a, b)| up(*a) == up(*b)) {
+                fwd += 1;
+            }
+            let l = ((back + fwd) as f64).min(20.0);
+            (41.0 - (l / (3.0 * std::f64::consts::PI)).exp()).round().max(10.0)
+        })
+        .collect()
+}
+
+/// A haplotype prepared for the pair-HMM: for every read base A, C, G, T, N a 0/1 match mask
+/// over the haplotype positions, so a row of the matrix is computed without branches.
+pub struct HapMask {
+    m: usize,
+    rev_bits: Vec<u32>, // base bit sets, last haplotype base first
+}
+
+impl HapMask {
+    pub fn new(hap: &[u8]) -> HapMask {
+        HapMask { m: hap.len(), rev_bits: hap.iter().rev().map(|&b| base_bits(b)).collect() }
+    }
+}
+
+fn base_bits(b: u8) -> u32 {
+    match b.to_ascii_uppercase() {
+        b'A' => 1,
+        b'C' => 2,
+        b'G' => 4,
+        b'T' => 8,
+        _ => 15,
+    }
+}
+
+/// The pair-HMM transition and emission numbers of one read, shared by all haplotypes.
+pub struct ReadRows {
+    bits: Vec<u32>,
+    p_mis: Vec<f64>,
+    p_diff: Vec<f64>,
+    delta: Vec<f64>,
+    mm: Vec<f64>,
+}
+
+impl ReadRows {
+    pub fn new(read: &[u8], qual: &[u8], gq: &[f64]) -> ReadRows {
+        let n = read.len();
+        let mut r = ReadRows { bits: Vec::with_capacity(n), p_mis: Vec::with_capacity(n), p_diff: Vec::with_capacity(n), delta: Vec::with_capacity(n), mm: Vec::with_capacity(n) };
+        let mut prev_delta = if n > 0 { 10f64.powf(-gq[0] / 10.0) } else { 0.0 };
+        for i in 0..n {
+            let q = qual.get(i).copied().unwrap_or(30) as f64;
+            let e = 10f64.powf(-q / 10.0).min(0.75); // quality 0 (mates disagree, long clips): uninformative
+            r.bits.push(base_bits(read[i]));
+            r.p_mis.push(e / 3.0);
+            r.p_diff.push(1.0 - e - e / 3.0);
+            let delta = 10f64.powf(-gq[i] / 10.0);
+            r.delta.push(delta);
+            r.mm.push(1.0 - 2.0 * prev_delta);
+            prev_delta = delta;
+        }
+        r
+    }
+}
+
+// Anti-diagonal order: every cell of diagonal d = i + j depends only on diagonals d-1 and d-2, so a
+// whole diagonal is one vectorisable loop (no dependency chain along a row, as GATK's AVX code).
+// Base codes are bit sets (A 1, C 2, G 4, T 8, N 15): read and haplotype base match when they share a bit.
+macro_rules! pair_hmm_body {
+    ($t:ty, $rr:expr, $hap:expr, $scale_exp:expr) => {{
+        let (rr, hap) = ($rr, $hap);
+        let (n, m) = (rr.bits.len(), hap.m);
+        let eps: $t = 0.1; // gap continuation Q10
+        let gm: $t = 1.0 - eps;
+        let init: $t = ((2f64).powi($scale_exp) / m as f64) as $t;
+        // per read position i (1-based, index 0 unused)
+        let mut pmis = vec![0 as $t; n + 1];
+        let mut pmat = vec![0 as $t; n + 1];
+        let mut dl = vec![0 as $t; n + 1];
+        let mut mmv = vec![0 as $t; n + 1];
+        let mut rb = vec![0u32; n + 1];
+        for i in 1..=n {
+            pmis[i] = rr.p_mis[i - 1] as $t;
+            pmat[i] = (rr.p_mis[i - 1] + rr.p_diff[i - 1]) as $t;
+            dl[i] = rr.delta[i - 1] as $t;
+            mmv[i] = rr.mm[i - 1] as $t;
+            rb[i] = rr.bits[i - 1];
+        }
+        // diagonals d-2, d-1, d (index = read position i)
+        let z = || vec![0 as $t; n + 2];
+        let (mut m2, mut i2, mut d2) = (z(), z(), z());
+        let (mut m1, mut i1, mut d1) = (z(), z(), z());
+        let (mut m0, mut i0, mut d0) = (z(), z(), z());
+        let mut sum = 0 as $t;
+        // diagonal 0: cell (0, 0) is zero; diagonal 1 starts with (0, 1)
+        for d in 1..=(n + m) {
+            // row 0 (local start anywhere in the haplotype)
+            m0[0] = 0.0;
+            i0[0] = 0.0;
+            d0[0] = if d <= m { init } else { 0.0 };
+            let lo = if d > m { d - m } else { 1 };
+            let hi = n.min(d - 1);
+            if lo <= hi {
+                let len = hi - lo + 1;
+                let hs = m + lo - d; // haplotype reversed: index of j = d - lo
+                let (m0s, i0s, d0s) = (&mut m0[lo..=hi], &mut i0[lo..=hi], &mut d0[lo..=hi]);
+                let (m2p, i2p, d2p) = (&m2[lo - 1..hi], &i2[lo - 1..hi], &d2[lo - 1..hi]);
+                let (m1p, i1p) = (&m1[lo - 1..hi], &i1[lo - 1..hi]);
+                let (m1s, d1s) = (&m1[lo..=hi], &d1[lo..=hi]);
+                let (pmi, pma, dls, mms, rbs) = (&pmis[lo..=hi], &pmat[lo..=hi], &dl[lo..=hi], &mmv[lo..=hi], &rb[lo..=hi]);
+                let hb = &hap.rev_bits[hs..hs + len];
+                // equal lengths let the compiler drop the bounds checks and vectorise the loop
+                let (m0s, i0s, d0s, m2p, i2p, d2p) = (&mut m0s[..len], &mut i0s[..len], &mut d0s[..len], &m2p[..len], &i2p[..len], &d2p[..len]);
+                let (m1p, i1p, m1s, d1s, pmi, pma, dls, mms, rbs) = (&m1p[..len], &i1p[..len], &m1s[..len], &d1s[..len], &pmi[..len], &pma[..len], &dls[..len], &mms[..len], &rbs[..len]);
+                for k in 0..len {
+                    let prior = if rbs[k] & hb[k] != 0 { pma[k] } else { pmi[k] };
+                    m0s[k] = prior * (m2p[k] * mms[k] + (i2p[k] + d2p[k]) * gm);
+                    i0s[k] = m1p[k] * dls[k] + i1p[k] * eps;
+                    d0s[k] = m1s[k] * dls[k] + d1s[k] * eps;
+                }
+                if hi == n {
+                    sum += m0[n] + i0[n];
+                }
+            }
+            // column 0 (j = 0) of this diagonal is zero
+            if d <= n {
+                m0[d] = 0.0;
+                i0[d] = 0.0;
+                d0[d] = 0.0;
+            }
+            std::mem::swap(&mut m2, &mut m1);
+            std::mem::swap(&mut i2, &mut i1);
+            std::mem::swap(&mut d2, &mut d1);
+            std::mem::swap(&mut m1, &mut m0);
+            std::mem::swap(&mut i1, &mut i0);
+            std::mem::swap(&mut d1, &mut d0);
+        }
+        (sum as f64).log10() - $scale_exp as f64 * 2f64.log10()
+    }};
+}
+
+fn hmm_f32(rr: &ReadRows, hap: &HapMask) -> f64 {
+    pair_hmm_body!(f32, rr, hap, 120)
+}
+
+fn hmm_f64(rr: &ReadRows, hap: &HapMask) -> f64 {
+    pair_hmm_body!(f64, rr, hap, 1020)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn hmm_f32_avx2(rr: &ReadRows, hap: &HapMask) -> f64 {
+    pair_hmm_body!(f32, rr, hap, 120)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn hmm_f64_avx2(rr: &ReadRows, hap: &HapMask) -> f64 {
+    pair_hmm_body!(f64, rr, hap, 1020)
+}
+
+/// Single precision unless CALLWGS_HMM64=1 (as GATK: single precision first, double precision again
+/// when the single precision result is too small to trust); AVX2 where the CPU has it.
+static HMM64: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_HMM64").is_ok_and(|v| v == "1"));
+#[cfg(target_arch = "x86_64")]
+static AVX2: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma"));
+
+/// Tiny values far from the alignment path would become subnormal numbers, which the CPU handles
+/// very slowly; they are flushed to zero instead (flush-to-zero and denormals-are-zero, per thread).
+#[cfg(target_arch = "x86_64")]
+fn flush_denormals() {
+    thread_local!(static SET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    SET.with(|s| {
+        if !s.get() {
+            #[allow(deprecated)]
+            // SAFETY: only the rounding/denormal control bits of this thread's MXCSR change
+            unsafe {
+                use std::arch::x86_64::{_mm_getcsr, _mm_setcsr};
+                _mm_setcsr(_mm_getcsr() | 0x8040);
+            }
+            s.set(true);
+        }
+    });
+}
+
+/// log10 P(read | haplotype), pair-HMM global in the read and local in the haplotype (GATK).
+/// Row by row: match and insertion states depend only on the previous row (one vectorisable
+/// loop), the deletion state runs along the row (a short sequential loop).
+fn pair_hmm(rr: &ReadRows, hap: &HapMask) -> f64 {
+    if rr.bits.is_empty() || hap.m == 0 {
+        return 0.0;
+    }
+    #[cfg(target_arch = "x86_64")]
+    flush_denormals();
+    #[cfg(target_arch = "x86_64")]
+    if *AVX2 {
+        // SAFETY: the CPU has AVX2 and FMA (checked at run time)
+        unsafe {
+            if !*HMM64 {
+                let v = hmm_f32_avx2(rr, hap);
+                if v.is_finite() && v > -28.0 - 120.0 * std::f64::consts::LOG10_2 {
+                    return v;
+                }
+            }
+            return hmm_f64_avx2(rr, hap);
+        }
+    }
+    if !*HMM64 {
+        let v = hmm_f32(rr, hap);
+        if v.is_finite() && v > -28.0 - 120.0 * std::f64::consts::LOG10_2 {
+            return v;
+        }
+    }
+    hmm_f64(rr, hap)
+}
+
+fn log10_sum2(a: f64, b: f64) -> f64 {
+    let m = a.max(b);
+    m + (10f64.powf(a - m) + 10f64.powf(b - m)).log10()
+}
+
+/// ln of n! for the Fisher exact test
+fn ln_fact(n: u32) -> f64 {
+    (1..=n).map(|k| (k as f64).ln()).sum()
+}
+
+/// two-sided Fisher exact test p-value of the 2x2 table [[a, b], [c, d]]
+fn fisher(a: u32, b: u32, c: u32, d: u32) -> f64 {
+    let (r1, r2, c1, n) = (a + b, c + d, a + c, a + b + c + d);
+    let p_of = |x: u32| -> f64 {
+        let (aa, bb, cc, dd) = (x, r1 - x, c1 - x, r2 + x - c1);
+        (ln_fact(r1) + ln_fact(r2) + ln_fact(c1) + ln_fact(n - c1) - ln_fact(n) - ln_fact(aa) - ln_fact(bb) - ln_fact(cc) - ln_fact(dd)).exp()
+    };
+    let lo = c1.saturating_sub(r2);
+    let hi = r1.min(c1);
+    let p0 = p_of(a);
+    let mut p = 0.0;
+    for x in lo..=hi {
+        let px = p_of(x);
+        if px <= p0 * (1.0 + 1e-7) {
+            p += px;
+        }
+    }
+    p.min(1.0)
+}
+
+/// GATK StrandOddsRatio from (ref fwd, ref rev, alt fwd, alt rev)
+fn sor(rf: u32, rr: u32, af: u32, ar: u32) -> f64 {
+    let (rf, rr, af, ar) = (rf as f64 + 1.0, rr as f64 + 1.0, af as f64 + 1.0, ar as f64 + 1.0);
+    let r = (rf * ar) / (rr * af);
+    let sym = r + 1.0 / r;
+    let ref_ratio = rf.min(rr) / rf.max(rr);
+    let alt_ratio = af.min(ar) / af.max(ar);
+    sym.ln() + ref_ratio.ln() - alt_ratio.ln()
+}
+
+/// window of the reference [ws, we) with a set of non-overlapping alleles applied
+fn haplotype(rf: &[u8], off: u64, ws: u64, we: u64, alleles: &[&Allele]) -> Vec<u8> {
+    let mut h = vec![];
+    let mut pos = ws;
+    let mut sorted: Vec<&&Allele> = alleles.iter().collect();
+    sorted.sort_by_key(|a| a.pos);
+    for a in sorted {
+        if a.pos < pos {
+            continue;
+        }
+        h.extend(&rf[(pos - off) as usize..(a.pos - off) as usize]);
+        h.extend(&a.alt);
+        pos = a.pos + a.r#ref.len() as u64;
+    }
+    if pos < we {
+        h.extend(&rf[(pos - off) as usize..(we - off) as usize]);
+    }
+    h
+}
+
+/// Length of the longest tandem repeat tract (unit 1 to 4 bases, at least 2 copies) in the reference
+/// that touches [i, i + len] (0-based offsets into `rf`).
+fn tract_len(rf: &[u8], i: usize, len: usize) -> usize {
+    let up = |b: u8| b.to_ascii_uppercase();
+    let hi = (i + len + 1).min(rf.len());
+    let mut best = 0;
+    for u in 1..=4usize {
+        for s in i..hi {
+            if s + u > rf.len() {
+                break;
+            }
+            // the tract with the unit rf[s..s+u], extended right and left in phase
+            let at = |x: usize| up(rf[s + (x + u * 1024 - s) % u]);
+            let mut b = s + u;
+            while b < rf.len() && up(rf[b]) == at(b) {
+                b += 1;
+            }
+            let mut l = s;
+            while l > 0 && up(rf[l - 1]) == at(l - 1) {
+                l -= 1;
+            }
+            if b - l >= 2 * u {
+                best = best.max(b - l);
+            }
+        }
+    }
+    best
+}
+
+static TRIM: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRIM").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+
+/// Query bases of a read whose (approximate) reference position lies in [a, b): aligned bases at
+/// their position, inserted bases at the base before, soft-clipped bases extended past the ends.
+fn query_range(r: &Read, a: u64, b: u64) -> (usize, usize) {
+    let n = r.seq.len();
+    let mut pos: Vec<i64> = Vec::with_capacity(n);
+    let mut rp = r.start as i64;
+    let lead = match r.cigar.first() { Some(&(Op::SoftClip, k)) => k as i64, _ => 0 };
+    for &(op, len) in &r.cigar {
+        match op {
+            Op::Match => {
+                for _ in 0..len {
+                    pos.push(rp);
+                    rp += 1;
+                }
+            }
+            Op::Ins => (0..len).for_each(|_| pos.push(rp - 1)),
+            Op::SoftClip => {
+                if pos.is_empty() {
+                    (0..len as i64).for_each(|k| pos.push(r.start as i64 - lead + k));
+                } else {
+                    (0..len as i64).for_each(|k| pos.push(rp + k));
+                }
+            }
+            Op::Del | Op::Skip => rp += len as i64,
+            _ => {}
+        }
+    }
+    pos.resize(n, rp);
+    let qa = pos.iter().position(|&x| x >= a as i64).unwrap_or(n);
+    let qb = pos.iter().rposition(|&x| x < b as i64).map(|x| x + 1).unwrap_or(0).max(qa);
+    (qa, qb)
+}
+
+fn overlaps(a: &Allele, b: &Allele) -> bool {
+    a.pos < b.pos + b.r#ref.len() as u64 && b.pos < a.pos + a.r#ref.len() as u64
+}
+
+/// Call variants in [start, end) (0-based) of `chrom`: candidates are grouped into clusters (gaps
+/// <= 10 bp); every read is aligned (pair-HMM) against the reference and the candidate haplotypes of
+/// its cluster; the best diploid pair of haplotypes gives the genotypes.
+static MISMAP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MISMAP").ok().and_then(|v| v.parse().ok()).unwrap_or(5.0));
+
+/// Prepare reads of a window for calling: usable records, clipped as GATK, overlapping mates adjusted.
+pub fn prepare_reads(raw: Vec<Read>, p: &Params) -> Vec<Read> {
+    let mut rs: Vec<Read> = Vec::with_capacity(raw.len());
+    for mut r in raw {
+        if usable(&r, p) {
+            clip_read(&mut r);
+            if !r.seq.is_empty() && !r.cigar.is_empty() {
+                rs.push(r);
+            }
+        }
+    }
+    adjust_overlapping_mates(&mut rs);
+    rs
+}
+
+/// Call variants whose cluster starts in [start, end) (0-based) of `chrom`. `rf` is the reference
+/// from `off` on (upper case) and must cover the reads plus a margin; `rs` are the prepared reads
+/// overlapping the window with its margin. Candidates are grouped into clusters (gaps <= 40 bp);
+/// a cluster belongs to the window holding its first candidate, so windows never split one.
+pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, end: u64, p: &Params) -> Vec<Call> {
+    let t_c = std::time::Instant::now();
+    let cands = candidates(rs, rf, off, p);
+    prof::add(0, t_c.elapsed(), cands.len() as u64);
+    let lo = start.saturating_sub(p.window_margin);
+    let hi = end + p.window_margin;
+    let mut keys: Vec<Allele> = cands.keys().filter(|a| a.pos >= lo && a.pos < hi && a.pos >= off + p.flank as u64 && a.pos + (a.r#ref.len() + p.flank) as u64 <= off + rf.len() as u64).cloned().collect();
+    keys.sort();
+    // clusters of candidates
+    let mut clusters: Vec<Vec<Allele>> = vec![];
+    for a in keys {
+        match clusters.last_mut() {
+            Some(c) if a.pos <= c.iter().map(|x| x.pos + x.r#ref.len() as u64).max().unwrap() + 40 => c.push(a),
+            _ => clusters.push(vec![a]),
+        }
+    }
+    clusters.retain(|c| c[0].pos >= start && c[0].pos < end);
+    let mut calls = vec![];
+    for cl0 in clusters {
+        // alignment candidates: the best supported 5 of a cluster form all combinations
+        let mut cl = cl0.clone();
+        if cl.len() > 5 {
+            cl.sort_by_key(|a| std::cmp::Reverse(cands[a].0));
+            cl.truncate(5);
+            cl.sort();
+        }
+        let n_sub = cl.len();
+        // local assembly over the cluster window: complex alleles the aligner placed differently
+        let mut asm_haps: Vec<Vec<Allele>> = vec![];
+        if p.assemble {
+            let cs0 = cl0.iter().map(|a| a.pos).min().unwrap();
+            let ce0 = cl0.iter().map(|a| a.pos + a.r#ref.len() as u64).max().unwrap();
+            let ws0 = cs0.saturating_sub(p.flank as u64).max(off);
+            let we0 = (ce0 + p.flank as u64).min(off + rf.len() as u64);
+            let refw = &rf[(ws0 - off) as usize..(we0 - off) as usize];
+            let reads: Vec<(&[u8], &[u8])> = rs
+                .iter()
+                .filter(|r| r.start < we0 && r.end > ws0)
+                .map(|r| {
+                    // long soft clips are not used
+                    let a = match r.cigar.first() { Some(&(Op::SoftClip, k)) if k >= p.long_clip => k as usize, _ => 0 };
+                    let b = match r.cigar.last() { Some(&(Op::SoftClip, k)) if k >= p.long_clip => r.seq.len() - k as usize, _ => r.seq.len() };
+                    let b = b.max(a);
+                    (&r.seq[a..b], &r.qual[a..b])
+                })
+                .collect();
+            let dbg = std::env::var("CALLWGS_DEBUG_POS").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|d| d >= ws0 && d < we0);
+            let t_a = std::time::Instant::now();
+            let assembled = assemble::assemble(refw, &reads, &assemble::DEFAULT);
+            prof::add(1, t_a.elapsed(), 1);
+            if dbg {
+                eprintln!("assembly window {}-{}: {} haplotypes", ws0 + 1, we0, assembled.len());
+                for h in &assembled {
+                    eprintln!("  {}", String::from_utf8_lossy(h));
+                }
+            }
+            for h in assembled.iter().skip(1) {
+                let mut ev: Vec<Allele> = assemble::events(refw, h).into_iter().map(|(o, r, a)| Allele { pos: ws0 + o as u64, r#ref: r, alt: a }).collect();
+                // left-align each event only where the haplotype stays the same (an indel must not
+                // slide over a neighbouring event of the same haplotype)
+                for i in 0..ev.len() {
+                    let n = normalise(ev[i].clone(), rf, off);
+                    if n != ev[i] {
+                        let mut trial = ev.clone();
+                        trial[i] = n;
+                        let ok = trial.iter().enumerate().all(|(x, a)| trial[x + 1..].iter().all(|b| !overlaps(a, b)))
+                            && haplotype(rf, off, ws0, we0, &trial.iter().collect::<Vec<_>>()) == *h;
+                        if ok {
+                            ev = trial;
+                        }
+                    }
+                }
+                if dbg {
+                    eprintln!("events {:?}", ev.iter().map(|a| (a.pos + 1, String::from_utf8_lossy(&a.r#ref).into_owned(), String::from_utf8_lossy(&a.alt).into_owned())).collect::<Vec<_>>());
+                }
+                let ev: Vec<Allele> = ev.into_iter().filter(|a| a.pos + 20 >= cs0 && a.pos < ce0 + 20 && a.pos >= off + p.flank as u64).collect();
+                if !ev.is_empty() && !asm_haps.contains(&ev) {
+                    asm_haps.push(ev);
+                }
+            }
+        }
+        for h in &asm_haps {
+            for a in h {
+                if !cl.contains(a) {
+                    cl.push(a.clone());
+                }
+            }
+        }
+        let cs = cl.iter().map(|a| a.pos).min().unwrap();
+        let ce = cl.iter().map(|a| a.pos + a.r#ref.len() as u64).max().unwrap();
+        let ws = cs.saturating_sub(p.flank as u64).max(off);
+        let we = (ce + p.flank as u64).min(off + rf.len() as u64);
+        // haplotypes: every combination of the alignment candidates without overlapping alleles,
+        // every assembled haplotype, and each assembled haplotype with one more alignment candidate.
+        // An alignment candidate that overlaps an assembled event without being it is another
+        // representation of that allele and is left out (representations must not be mixed).
+        let no_overlap = |set: &[usize]| set.iter().enumerate().all(|(x, &i)| set[x + 1..].iter().all(|&j| !overlaps(&cl[i], &cl[j])));
+        let conflict: Vec<bool> = (0..n_sub)
+            .map(|i| asm_haps.iter().flatten().any(|e| e != &cl[i] && overlaps(e, &cl[i])))
+            .collect();
+        let free: Vec<usize> = (0..n_sub).filter(|&i| !conflict[i]).collect();
+        let mut haps: Vec<Vec<usize>> = vec![];
+        for mask in 0u32..(1u32 << free.len()) {
+            let set: Vec<usize> = (0..free.len()).filter(|i| mask & (1 << i) != 0).map(|i| free[i]).collect();
+            if no_overlap(&set) {
+                haps.push(set);
+            }
+        }
+        for h in &asm_haps {
+            let mut set: Vec<usize> = h.iter().map(|a| cl.iter().position(|x| x == a).unwrap()).collect();
+            set.sort();
+            set.dedup();
+            if !no_overlap(&set) {
+                continue;
+            }
+            let mut add = vec![set.clone()];
+            for &i in &free {
+                if !set.contains(&i) {
+                    let mut t = set.clone();
+                    t.push(i);
+                    t.sort();
+                    if no_overlap(&t) {
+                        add.push(t);
+                    }
+                }
+            }
+            for t in add {
+                if haps.len() < p.max_haplotypes && !haps.contains(&t) {
+                    haps.push(t);
+                }
+            }
+        }
+        // trimmed evaluation window (CALLWGS_TRIM bases around the cluster, more in tandem repeats):
+        // the reads are scored only over it, the haplotypes reach a little further for indels
+        let trim_win: Option<(u64, u64)> = (*TRIM > 0).then(|| {
+            let tract = cl.iter().map(|a| tract_len(rf, (a.pos - off) as usize, a.r#ref.len())).max().unwrap_or(0) as u64;
+            let t = (*TRIM).max(tract + 20);
+            (cs.saturating_sub(t).max(off), (ce + t).min(off + rf.len() as u64))
+        });
+        let (ws, we) = match trim_win {
+            Some((ta, tb)) => {
+                let slack = 20 + cl.iter().map(|a| a.r#ref.len().max(a.alt.len())).max().unwrap_or(1) as u64;
+                (ta.saturating_sub(slack).max(off), (tb + slack).min(off + rf.len() as u64))
+            }
+            None => (ws, we),
+        };
+        let seqs: Vec<Vec<u8>> = haps.iter().map(|h| haplotype(rf, off, ws, we, &h.iter().map(|&i| &cl[i]).collect::<Vec<_>>())).collect();
+        let rds: Vec<&Read> = rs.iter().filter(|r| r.start < ce && r.end > cs).collect();
+        if rds.is_empty() {
+            continue;
+        }
+        // base qualities as GATK HaplotypeCaller: below Q18 lowered to Q6, capped at the read's MAPQ
+        // (quality 0 of disagreeing mates stays uninformative)
+        let quals: Vec<Vec<u8>> = rds
+            .iter()
+            .map(|r| {
+                let mut q: Vec<u8> = r.qual.iter().map(|&q| if q == 0 { 0 } else if q < p.low_base_q { 6 } else { q.min(r.mapq) }).collect();
+                // long soft clips (chimeric or junk read ends) are no evidence: uninformative; short
+                // ones stay (a read ending inside a homopolymer is often clipped by a few bases)
+                if let Some(&(Op::SoftClip, k)) = r.cigar.first().filter(|c| c.1 >= p.long_clip) {
+                    q.iter_mut().take(k as usize).for_each(|x| *x = 0);
+                }
+                if let Some(&(Op::SoftClip, k)) = r.cigar.last().filter(|c| c.1 >= p.long_clip) {
+                    let n = q.len();
+                    q.iter_mut().skip(n.saturating_sub(k as usize)).for_each(|x| *x = 0);
+                }
+                q
+            })
+            .collect();
+        let t_h = std::time::Instant::now();
+        let cells: u64 = rds.iter().map(|r| r.seq.len() as u64).sum::<u64>() * seqs.iter().map(|h| h.len() as u64).sum::<u64>();
+        let masks: Vec<HapMask> = seqs.iter().map(|h| HapMask::new(h)).collect();
+        let lik: Vec<Vec<f64>> = rds
+            .iter()
+            .zip(&quals)
+            .map(|(r, q)| {
+                let gq = gap_open_quals(&r.seq);
+                let (qa, qb) = match trim_win {
+                    Some((ta, tb)) => query_range(r, ta, tb),
+                    None => (0, r.seq.len()),
+                };
+                let rr = ReadRows::new(&r.seq[qa..qb], &q[qa..qb], &gq[qa..qb]);
+                masks.iter().map(|h| pair_hmm(&rr, h)).collect()
+            })
+            .collect();
+        prof::add(2, t_h.elapsed(), cells);
+        prof::add(3, std::time::Duration::ZERO, seqs.len() as u64);
+        // one-strand alleles: an allele that only reads of one strand support while the other strand
+        // covers the site with reads against it is a sequencing artifact (e.g. phasing errors after a
+        // long homopolymer); haplotypes containing it are not considered
+        let mut artifact = vec![false; cl.len()];
+        for i in 0..cl.len() {
+            let (mut sf, mut sr, mut nf, mut nr) = (0u32, 0u32, 0u32, 0u32);
+            for (k, l) in lik.iter().enumerate() {
+                let with = haps.iter().enumerate().filter(|(_, h)| h.contains(&i)).map(|(x, _)| l[x]).fold(f64::NEG_INFINITY, f64::max);
+                let without = haps.iter().enumerate().filter(|(_, h)| !h.contains(&i)).map(|(x, _)| l[x]).fold(f64::NEG_INFINITY, f64::max);
+                let rev = rds[k].flags & 0x10 != 0;
+                if with - without > 0.2 {
+                    if rev { sr += 1 } else { sf += 1 }
+                } else if without - with > 0.2 {
+                    if rev { nr += 1 } else { nf += 1 }
+                }
+            }
+            let one_sided = (sf == 0 && nf >= p.strand_other_min && sr >= p.strand_support_min)
+                || (sr == 0 && nr >= p.strand_other_min && sf >= p.strand_support_min);
+            if one_sided && -10.0 * fisher(nf, nr, sf, sr).max(1e-300).log10() > p.strand_fs {
+                artifact[i] = true;
+            }
+        }
+        let usable_h: Vec<usize> = (0..haps.len()).filter(|&x| !haps[x].iter().any(|&i| artifact[i])).collect();
+        // sites: groups of overlapping alleles, genotyped one by one with the read likelihoods
+        // marginalised over the haplotypes (as GATK): an allele draws its evidence only from the
+        // reads that need it, not from other alleles on the same haplotype
+        let alive: Vec<usize> = (0..cl.len()).filter(|&i| !artifact[i]).collect();
+        let mut sites: Vec<Vec<usize>> = vec![];
+        for &i in &alive {
+            let hit: Vec<usize> = (0..sites.len()).filter(|&k| sites[k].iter().any(|&j| overlaps(&cl[i], &cl[j]))).collect();
+            let mut merged = vec![i];
+            for &k in hit.iter().rev() {
+                merged.extend(sites.remove(k));
+            }
+            merged.sort();
+            sites.push(merged);
+        }
+        sites.sort();
+        for site in sites {
+            // the site's alleles are the distinct combinations of its events on the haplotypes (an
+            // assembled complex allele can hold several events of one site)
+            let sig_of = |x: usize| -> Vec<usize> { site.iter().cloned().filter(|a| haps[x].contains(a)).collect() };
+            let mut sigs: Vec<Vec<usize>> = vec![];
+            for &x in &usable_h {
+                let sg = sig_of(x);
+                if !sg.is_empty() && !sigs.contains(&sg) {
+                    sigs.push(sg);
+                }
+            }
+            sigs.sort();
+            let k = sigs.len();
+            if k == 0 {
+                continue;
+            }
+            // per read: log10 likelihood of each allele of the site (0 = none of them)
+            let hap_idx: Vec<(usize, usize)> = usable_h
+                .iter()
+                .map(|&x| {
+                    let sg = sig_of(x);
+                    (x, if sg.is_empty() { 0 } else { sigs.iter().position(|y| y == &sg).unwrap() + 1 })
+                })
+                .collect();
+            let la: Vec<Vec<f64>> = lik
+                .iter()
+                .map(|l| {
+                    let mut v = vec![-1e9f64; k + 1];
+                    for &(x, idx) in &hap_idx {
+                        v[idx] = v[idx].max(l[x]);
+                    }
+                    // a read is at most this much (log10) more likely on one allele than on another
+                    // (as GATK HaplotypeCaller's global read mismapping rate, there Q45): one misplaced
+                    // read whose mismatches fit a large indel perfectly must not outweigh dozens of
+                    // reference reads. 5.0 instead of 4.5: at 4.5 HG007 NovaSeq chr13:32347011
+                    // T>TTTTATAAAA (2 of 7 reads, true 0/1) fell to QUAL 29.8, just below the call limit
+                    if *MISMAP > 0.0 {
+                        let mx = v.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                        for x in v.iter_mut() {
+                            if *x > -1e8 {
+                                *x = x.max(mx - *MISMAP);
+                            }
+                        }
+                    }
+                    v
+                })
+                .collect();
+            if std::env::var("CALLWGS_DEBUG_POS").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|d| site.iter().any(|&a| cl[a].pos + 1 == d)) {
+                eprintln!("site {:?}", site.iter().map(|&a| (cl[a].pos + 1, String::from_utf8_lossy(&cl[a].r#ref).into_owned(), String::from_utf8_lossy(&cl[a].alt).into_owned())).collect::<Vec<_>>());
+                eprintln!("cluster {:?} haps {:?}", cl.iter().map(|a| a.pos + 1).collect::<Vec<_>>(), haps);
+                for (r, v) in rds.iter().zip(&la) {
+                    if std::env::var("CALLWGS_DEBUG_ALL").is_ok() || v[1..].iter().any(|&x| x > v[0] + 0.2) {
+                        eprintln!("{} flags={} start={} {:?}", String::from_utf8_lossy(&r.name), r.flags, r.start + 1, v.iter().map(|x| (x * 100.0).round() / 100.0).collect::<Vec<_>>());
+                    }
+                }
+            }
+            // stutter: in a long repeat tract a read can show a neighbouring tract length by
+            // polymerase slippage, so one read argues at most `stutter_cap` (log10) against an
+            // indel allele there; otherwise a few slipped reads turn a homozygous indel into 0/1
+            let all_indel = sigs.iter().all(|sg| sg.iter().all(|&e| cl[e].r#ref.len() != cl[e].alt.len()));
+            let tract = site.iter().map(|&a| tract_len(rf, (cl[a].pos - off) as usize, cl[a].r#ref.len())).max().unwrap_or(0);
+            let cap = std::env::var("CALLWGS_STUTTER_CAP").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(p.stutter_cap);
+            // used only to choose among the non-reference genotypes (0/1 or 1/1), never for calling
+            let la_c: Option<Vec<Vec<f64>>> = (all_indel && tract >= p.stutter_tract && cap > 0.0).then(|| {
+                la.iter()
+                    .map(|v| {
+                        let mx = v.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+                        v.iter().map(|&x| if x > -1e8 { x.max(mx - cap) } else { x }).collect()
+                    })
+                    .collect()
+            });
+            let het = |a: usize| if sigs[a - 1].iter().any(|&e| cl[e].r#ref.len() != cl[e].alt.len()) { p.het_indel } else { p.het_snv };
+            let mut gts: Vec<(usize, usize, f64)> = vec![];
+            for x in 0..=k {
+                for y in x..=k {
+                    let mut ll = 0.0;
+                    for v in &la {
+                        ll += log10_sum2(v[x], v[y]) - 2f64.log10();
+                    }
+                    let prior = match (x, y) {
+                        (0, 0) => 0.0,
+                        (0, b) => het(b).log10(),
+                        (a, b) if a == b => (het(a) / 2.0).log10(),
+                        (a, b) => het(a).log10() + het(b).log10(),
+                    };
+                    gts.push((x, y, ll + prior));
+                }
+            }
+            // two different alleles: one that only reads of one strand prefer over the other allele and
+            // REF, while reads of the other strand cover the site against it, is a sequencing artifact
+            // (homopolymer phasing); the genotypes with it are dropped
+            let first = gts.iter().cloned().max_by(|a, b| a.2.partial_cmp(&b.2).unwrap()).unwrap();
+            if first.0 != 0 && first.0 != first.1 {
+                for (a, b) in [(first.0, first.1), (first.1, first.0)] {
+                    let (mut sf, mut sr, mut nf, mut nr) = (0u32, 0u32, 0u32, 0u32);
+                    for (r, v) in rds.iter().zip(&la) {
+                        let rev = r.flags & 0x10 != 0;
+                        let other = v[b].max(v[0]);
+                        if v[a] - other > 0.2 {
+                            if rev { sr += 1 } else { sf += 1 }
+                        } else if other - v[a] > 0.2 {
+                            if rev { nr += 1 } else { nf += 1 }
+                        }
+                    }
+                    let one_sided = (sf == 0 && nf >= p.strand_other_min && sr >= p.strand_support_min)
+                        || (sr == 0 && nr >= p.strand_other_min && sf >= p.strand_support_min);
+                    if std::env::var("CALLWGS_DEBUG_POS").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|d| site.iter().any(|&x| cl[x].pos + 1 == d)) {
+                        eprintln!("strand allele {a}: support f{sf} r{sr} against f{nf} r{nr}");
+                    }
+                    if one_sided && -10.0 * fisher(nf, nr, sf, sr).max(1e-300).log10() > p.strand_fs_two_alleles {
+                        gts.retain(|g| g.0 != a && g.1 != a);
+                        break;
+                    }
+                }
+            }
+            let mx = gts.iter().map(|g| g.2).fold(f64::NEG_INFINITY, f64::max);
+            let tot = mx + gts.iter().map(|g| 10f64.powf(g.2 - mx)).sum::<f64>().log10();
+            let best = gts.iter().cloned().max_by(|a, b| a.2.partial_cmp(&b.2).unwrap()).unwrap();
+            let (mut bx, mut by) = (best.0, best.1);
+            if let (Some(lc), true) = (&la_c, by != 0) {
+                let mut top = f64::NEG_INFINITY;
+                for &(x, y, _) in gts.iter().filter(|g| g.1 != 0) {
+                    let prior = match (x, y) {
+                        (0, b) => het(b).log10(),
+                        (a, b) if a == b => (het(a) / 2.0).log10(),
+                        (a, b) => het(a).log10() + het(b).log10(),
+                    };
+                    let ll: f64 = lc.iter().map(|v| log10_sum2(v[x], v[y]) - 2f64.log10()).sum::<f64>() + prior;
+                    if ll > top {
+                        top = ll;
+                        (bx, by) = (x, y);
+                    }
+                }
+            }
+            if std::env::var("CALLWGS_DEBUG_POS").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|d| site.iter().any(|&a| cl[a].pos + 1 == d)) {
+                eprintln!("sigs {sigs:?} gts {gts:?} artifact {artifact:?}");
+            }
+            if by == 0 {
+                continue;
+            }
+            let qual = (-10.0 * (gts[0].2 - tot)).min(10000.0);
+            if qual < p.call_qual {
+                continue;
+            }
+            let mut sorted: Vec<f64> = gts.iter().map(|g| g.2).collect();
+            sorted.sort_by(|a, b| b.partial_cmp(a).unwrap());
+            let gq = ((sorted[0] - sorted.get(1).copied().unwrap_or(f64::NEG_INFINITY)) * 10.0).round().clamp(0.0, 99.0) as u32;
+            // records: one per event of the called allele; two different alleles at the site give one
+            // record over their span with a common REF and two ALTs
+            let span = |sg: &Vec<usize>| {
+                (sg.iter().map(|&e| cl[e].pos).min().unwrap(), sg.iter().map(|&e| cl[e].pos + cl[e].r#ref.len() as u64).max().unwrap())
+            };
+            let records: Vec<(Allele, Option<Vec<u8>>, (u8, u8))> = if bx != 0 && bx != by {
+                let (s1, s2) = (&sigs[bx - 1], &sigs[by - 1]);
+                let ((p1, e1), (p2, e2)) = (span(s1), span(s2));
+                let (ps, pe) = (p1.min(p2), e1.max(e2));
+                let alt_of = |sg: &Vec<usize>| {
+                    let mut evs: Vec<&Allele> = sg.iter().map(|&e| &cl[e]).collect();
+                    evs.sort_by_key(|a| a.pos);
+                    let mut v = vec![];
+                    let mut pos = ps;
+                    for a in evs {
+                        v.extend(&rf[(pos - off) as usize..(a.pos - off) as usize]);
+                        v.extend(&a.alt);
+                        pos = a.pos + a.r#ref.len() as u64;
+                    }
+                    v.extend(&rf[(pos - off) as usize..(pe - off) as usize]);
+                    v
+                };
+                let refs = rf[(ps - off) as usize..(pe - off) as usize].to_vec();
+                vec![(Allele { pos: ps, r#ref: refs, alt: alt_of(s1) }, Some(alt_of(s2)), (1u8, 2u8))]
+            } else {
+                sigs[by - 1].iter().map(|&e| (cl[e].clone(), None, if bx == 0 { (0, 1) } else { (1, 1) })).collect()
+            };
+            // AD and strand: each read goes to the best of REF and the called alleles (margin 0.2 log10)
+            let mut opts = vec![0usize, bx, by];
+            opts.sort();
+            opts.dedup();
+            let (mut adr, mut ada, mut rf_, mut rr_, mut af_, mut ar_) = (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
+            for (r, v) in rds.iter().zip(&la) {
+                let mut o: Vec<(f64, usize)> = opts.iter().map(|&x| (v[x], x)).collect();
+                o.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+                if o[0].0 - o[1].0 <= 0.2 {
+                    continue;
+                }
+                let rev = r.flags & 0x10 != 0;
+                if o[0].1 == 0 {
+                    adr += 1;
+                    if rev { rr_ += 1 } else { rf_ += 1 }
+                } else {
+                    ada += 1;
+                    if rev { ar_ += 1 } else { af_ += 1 }
+                }
+            }
+            let indel = records.iter().any(|(a, a2, _)| a.r#ref.len() != a.alt.len() || a2.is_some());
+            let fs = -10.0 * fisher(rf_, rr_, af_, ar_).max(1e-300).log10();
+            let so = sor(rf_, rr_, af_, ar_);
+            let qd = if ada > 0 { qual / ada as f64 } else { 0.0 };
+            let mut filters = vec![];
+            if qd < 2.0 {
+                filters.push("QD");
+            }
+            if (!indel && fs > 60.0) || (indel && fs > 200.0) {
+                filters.push("FS");
+            }
+            // SOR is reported but not used as a filter on its own: it removed real SNVs in HG001
+            for (allele, alts, gt) in records {
+                calls.push(Call {
+                    chrom: chrom.to_string(),
+                    allele,
+                    alt2: alts,
+                    qual,
+                    gt,
+                    gq,
+                    ad: (adr, ada),
+                    dp: rds.len() as u32,
+                    filter: if filters.is_empty() { "PASS".into() } else { filters.join(";") },
+                    fs,
+                    sor: so,
+                });
+            }
+        }
+    }
+    calls.sort_by_key(|a| a.allele.pos);
+    calls
+}
+
+pub fn write_vcf_header(f: &mut dyn std::io::Write, sample: &str, contigs: &[(String, u64)], command: &str) -> io::Result<()> {
+    writeln!(f, "##fileformat=VCFv4.2")?;
+    writeln!(f, "##source=call-wgs {}", env!("CARGO_PKG_VERSION"))?;
+    writeln!(f, "##call-wgsCommand={command}")?;
+    for (c, l) in contigs {
+        writeln!(f, "##contig=<ID={c},length={l}>")?;
+    }
+    writeln!(f, "##FILTER=<ID=QD,Description=\"QUAL / alt reads < 2\">")?;
+    writeln!(f, "##FILTER=<ID=FS,Description=\"FS > 60 (SNV) or > 200 (indel)\">")?;
+    writeln!(f, "##INFO=<ID=FS,Number=1,Type=Float,Description=\"Phred-scaled Fisher exact test for strand bias\">")?;
+    writeln!(f, "##INFO=<ID=SOR,Number=1,Type=Float,Description=\"Strand odds ratio (GATK)\">")?;
+    writeln!(f, "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">")?;
+    writeln!(f, "##FORMAT=<ID=AD,Number=R,Type=Integer,Description=\"Reads supporting REF and ALT (pair-HMM likelihood ratio > 0.2 log10)\">")?;
+    writeln!(f, "##FORMAT=<ID=DP,Number=1,Type=Integer,Description=\"Reads overlapping the variant\">")?;
+    writeln!(f, "##FORMAT=<ID=GQ,Number=1,Type=Integer,Description=\"Genotype quality\">")?;
+    writeln!(f, "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t{sample}")?;
+    Ok(())
+}
+
+pub fn write_vcf_records(f: &mut dyn std::io::Write, calls: &[Call]) -> io::Result<()> {
+    for c in calls {
+        let alt = match &c.alt2 {
+            Some(a2) => format!("{},{}", String::from_utf8_lossy(&c.allele.alt), String::from_utf8_lossy(a2)),
+            None => String::from_utf8_lossy(&c.allele.alt).into_owned(),
+        };
+        let ad = match &c.alt2 {
+            Some(_) => format!("{},{},{}", c.ad.0, c.ad.1, 0),
+            None => format!("{},{}", c.ad.0, c.ad.1),
+        };
+        writeln!(
+            f,
+            "{}\t{}\t.\t{}\t{}\t{:.2}\t{}\tFS={:.3};SOR={:.3}\tGT:AD:DP:GQ\t{}/{}:{}:{}:{}",
+            c.chrom, c.allele.pos + 1, String::from_utf8_lossy(&c.allele.r#ref), alt, c.qual, c.filter, c.fs, c.sor,
+            c.gt.0, c.gt.1, ad, c.dp, c.gq
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod stutter_tests {
+    use super::tract_len;
+
+    #[test]
+    fn tract_length_of_homopolymers_and_short_repeats() {
+        // 0-based offsets: "GC" + 19 T + "GAG"
+        let rf = b"GCTTTTTTTTTTTTTTTTTTTGAG";
+        assert_eq!(tract_len(rf, 1, 3), 19);
+        // dinucleotide repeat CA x 6
+        let rf = b"GTCACACACACACAGT";
+        assert_eq!(tract_len(rf, 1, 3), 12);
+        // no repeat: the longest stretch is a 2-base run
+        assert_eq!(tract_len(b"ACGTACGGTA", 5, 1), 2);
+    }
+}
+
+/// Time and counts per step (CALLWGS_PROFILE=1): 0 candidates, 1 assembly, 2 pair-HMM, 3 haplotypes.
+pub mod prof {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static N: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    pub fn add(i: usize, d: std::time::Duration, n: u64) {
+        NS[i].fetch_add(d.as_nanos() as u64, Ordering::Relaxed);
+        N[i].fetch_add(n, Ordering::Relaxed);
+    }
+    pub fn report() {
+        if std::env::var_os("CALLWGS_PROFILE").is_some() {
+            for (i, name) in ["candidates", "assembly", "pair-HMM (cells)", "haplotypes"].iter().enumerate() {
+                eprintln!("profile {name}: {:.1} s, n {}", NS[i].load(Ordering::Relaxed) as f64 / 1e9, N[i].load(Ordering::Relaxed));
+            }
+        }
+    }
+}
+
+/// micro benchmark of the pair-HMM (call-wgs bench-hmm): cells per second
+pub fn bench_hmm() {
+    let mut x = 12345u64;
+    let mut rnd = || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    let hap: Vec<u8> = (0..350).map(|_| b"ACGT"[(rnd() % 4) as usize]).collect();
+    let mut read: Vec<u8> = hap[100..250].to_vec();
+    read[70] = b'A';
+    let qual = vec![30u8; read.len()];
+    let gq = gap_open_quals(&read);
+    let rr = ReadRows::new(&read, &qual, &gq);
+    let hm = HapMask::new(&hap);
+    for (name, f) in [("f32", hmm_f32 as fn(&ReadRows, &HapMask) -> f64), ("f64", hmm_f64)] {
+        let t = std::time::Instant::now();
+        let mut s = 0.0;
+        for _ in 0..2000 {
+            s += f(&rr, &hm);
+        }
+        let dt = t.elapsed().as_secs_f64();
+        eprintln!("{name}: {:.0} Mcells/s (sum {s:.3})", 2000.0 * 150.0 * 350.0 / dt / 1e6);
+    }
+    let t = std::time::Instant::now();
+    let mut s = 0.0;
+    for _ in 0..2000 {
+        s += pair_hmm(&rr, &hm);
+    }
+    eprintln!("dispatch: {:.0} Mcells/s (sum {s:.3})", 2000.0 * 150.0 * 350.0 / t.elapsed().as_secs_f64() / 1e6);
+}

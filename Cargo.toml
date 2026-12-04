@@ -1,10 +1,16 @@
 [package]
 name = "call-wgs"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 license = "MIT"
 description = "Varianten aus WGS: SNVs, kleine Indels, Strukturvarianten und Kopienzahl in einem Lauf."
 repository = "https://github.com/pjlabsdev/call-wgs"
 authors = ["Peter Jungwirth <info@pjlabs.dev>"]
 
 [dependencies]
+rayon = "1.12.0"
+noodles = { version = "0.119", features = ["bam", "cram", "sam", "bgzf", "core", "fasta", "csi"] }
+
+[profile.release]
+opt-level = 3
+debug = 1
