@@ -14,7 +14,27 @@ use std::io::{self, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-const USAGE: &str = "call-wgs call --bam IN.bam|IN.cram --ref REF.fa --out OUT.vcf [--region chr20[:start-end]]... [--threads N] [--sample NAME] [--chunk BASES]
+enum Out {
+    Plain(io::BufWriter<std::fs::File>),
+    Gz(gc_io::bgzf::MtWriter<io::BufWriter<std::fs::File>>),
+}
+
+impl Write for Out {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        match self {
+            Out::Plain(w) => w.write(b),
+            Out::Gz(w) => w.write(b),
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Out::Plain(w) => w.flush(),
+            Out::Gz(w) => w.flush(),
+        }
+    }
+}
+
+const USAGE: &str = "call-wgs call --bam IN.bam|IN.cram --ref REF.fa --out OUT.vcf|OUT.vcf.gz [--region chr20[:start-end]]... [--threads N] [--sample NAME] [--chunk BASES]
 call-wgs faidx REF.fa
 call-wgs --version";
 
@@ -99,7 +119,16 @@ fn run_call(o: Opts) -> io::Result<()> {
         o.regions.iter().map(|r| parse_region(r, &fa)).collect()
     };
     let p = &caller::DEFAULT;
-    let mut out = io::BufWriter::new(std::fs::File::create(&o.out)?);
+    // written under a provisional name and renamed once complete; OUT.vcf.gz is BGZF with a
+    // Tabix index (gc-io), anything else plain VCF text
+    let gz = o.out.ends_with(".gz");
+    let tmp = format!("{}.tmp", o.out);
+    let file = io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
+    let mut out = if gz {
+        Out::Gz(gc_io::bgzf::MtWriter::new(file, rayon::current_num_threads().max(1), gc_io::bgzf::DEFAULT_LEVEL))
+    } else {
+        Out::Plain(file)
+    };
     let contigs: Vec<(String, u64)> = fa.order.iter().map(|c| (c.clone(), fa.index[c].len)).collect();
     let command: Vec<String> = std::env::args().collect();
     caller::write_vcf_header(&mut out, &sample, &contigs, &command.join(" "))?;
@@ -148,7 +177,14 @@ fn run_call(o: Opts) -> io::Result<()> {
             caller::write_vcf_records(&mut out, &calls)?;
         }
     }
-    out.flush()?;
+    match out {
+        Out::Plain(mut f) => f.flush()?,
+        Out::Gz(w) => w.finish()?.flush()?,
+    }
+    std::fs::rename(&tmp, &o.out)?;
+    if gz {
+        gc_io::index::tabix::index_file(std::path::Path::new(&o.out), &gc_io::index::tabix::Conf::VCF, 0, rayon::current_num_threads().max(1))?;
+    }
     caller::prof::report();
     eprintln!("call-wgs: {n_calls} Varianten, {:.1} s", t0.elapsed().as_secs_f64());
     Ok(())
