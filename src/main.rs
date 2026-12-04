@@ -137,46 +137,50 @@ fn run_call(o: Opts) -> io::Result<()> {
     let total: u64 = regions.iter().map(|r| r.2 - r.1).sum();
     let done = AtomicU64::new(0);
     let mut n_calls = 0usize;
-    for (chrom, rs, re) in &regions {
-        let seq = fa.contig(chrom)?;
-        let mut chunks = vec![];
-        let mut s = *rs;
-        while s < *re {
-            let e = (s + o.chunk).min(*re);
-            chunks.push((s, e));
-            s = e;
-        }
-        let pad = 1000u64;
-        let results: Vec<io::Result<Vec<caller::Call>>> = chunks
-            .par_iter()
-            .map_init(
-                || reads::Reader::open(&o.bam, Some(&o.reference)),
-                |rd, &(s, e)| {
-                    let rd = rd.as_mut().map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
-                    let fs = s.saturating_sub(p.window_margin + 200);
-                    let fe = (e + p.window_margin + 200).min(seq.len() as u64);
-                    let mut raw = vec![];
-                    let t_f = Instant::now();
-                    rd.fetch(chrom, fs, fe, &mut |r| raw.push(r))?;
-                    caller::prof::add(4, t_f.elapsed(), raw.len() as u64);
-                    let rds = caller::prepare_reads(raw, p);
-                    let lo = rds.iter().map(|r| r.start).min().unwrap_or(fs).min(fs).saturating_sub(pad);
-                    let hi = (rds.iter().map(|r| r.end).max().unwrap_or(fe).max(fe) + pad).min(seq.len() as u64);
-                    let t_w = Instant::now();
-                    let calls = caller::call_window(&rds, &seq[lo as usize..hi as usize], lo, chrom, s, e, p);
-                    caller::prof::add(6, t_w.elapsed(), 1);
-                    let d = done.fetch_add(e - s, Ordering::Relaxed) + (e - s);
-                    if std::env::var_os("CALLWGS_QUIET").is_none() {
-                        eprintln!("call-wgs: {chrom}:{}-{} fertig, {:.1} % ({:.0} s)", s + 1, e, 100.0 * d as f64 / total as f64, t0.elapsed().as_secs_f64());
-                    }
-                    Ok(calls)
-                },
-            )
-            .collect();
-        for r in results {
-            let calls = r?;
-            n_calls += calls.len();
-            caller::write_vcf_records(&mut out, &calls)?;
+    if std::env::var("CALLWGS_QUEUE").is_ok_and(|v| v == "1") {
+        n_calls = run_queue(&o, &fa, &regions, p, &mut out, t0, total)?;
+    } else {
+        for (chrom, rs, re) in &regions {
+            let seq = fa.contig(chrom)?;
+            let mut chunks = vec![];
+            let mut s = *rs;
+            while s < *re {
+                let e = (s + o.chunk).min(*re);
+                chunks.push((s, e));
+                s = e;
+            }
+            let pad = 1000u64;
+            let results: Vec<io::Result<Vec<caller::Call>>> = chunks
+                .par_iter()
+                .map_init(
+                    || reads::Reader::open(&o.bam, Some(&o.reference)),
+                    |rd, &(s, e)| {
+                        let rd = rd.as_mut().map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
+                        let fs = s.saturating_sub(p.window_margin + 200);
+                        let fe = (e + p.window_margin + 200).min(seq.len() as u64);
+                        let mut raw = vec![];
+                        let t_f = Instant::now();
+                        rd.fetch(chrom, fs, fe, &mut |r| raw.push(r))?;
+                        caller::prof::add(4, t_f.elapsed(), raw.len() as u64);
+                        let rds = caller::prepare_reads(raw, p);
+                        let lo = rds.iter().map(|r| r.start).min().unwrap_or(fs).min(fs).saturating_sub(pad);
+                        let hi = (rds.iter().map(|r| r.end).max().unwrap_or(fe).max(fe) + pad).min(seq.len() as u64);
+                        let t_w = Instant::now();
+                        let calls = caller::call_window(&rds, &seq[lo as usize..hi as usize], lo, chrom, s, e, p);
+                        caller::prof::add(6, t_w.elapsed(), 1);
+                        let d = done.fetch_add(e - s, Ordering::Relaxed) + (e - s);
+                        if std::env::var_os("CALLWGS_QUIET").is_none() {
+                            eprintln!("call-wgs: {chrom}:{}-{} fertig, {:.1} % ({:.0} s)", s + 1, e, 100.0 * d as f64 / total as f64, t0.elapsed().as_secs_f64());
+                        }
+                        Ok(calls)
+                    },
+                )
+                .collect();
+            for r in results {
+                let calls = r?;
+                n_calls += calls.len();
+                caller::write_vcf_records(&mut out, &calls)?;
+            }
         }
     }
     match out {
@@ -190,6 +194,106 @@ fn run_call(o: Opts) -> io::Result<()> {
     caller::prof::report();
     eprintln!("call-wgs: {n_calls} Varianten, {:.1} s", t0.elapsed().as_secs_f64());
     Ok(())
+}
+
+/// CALLWGS_QUEUE=1: one queue of chunks over all regions in genome order, taken by the worker
+/// threads one at a time, and an in-order writer; no wait at the end of each contig and no
+/// rayon range split that leaves a slow middle chunk for last. Output byte-identical.
+fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], p: &caller::Params, out: &mut Out, t0: Instant, total: u64) -> io::Result<usize> {
+    use std::collections::{BTreeMap, HashMap};
+    use std::sync::{Arc, Mutex};
+    let mut chunks: Vec<(usize, u64, u64)> = vec![];
+    for (ci, (_, rs, re)) in regions.iter().enumerate() {
+        let mut s = *rs;
+        while s < *re {
+            let e = (s + o.chunk).min(*re);
+            chunks.push((ci, s, e));
+            s = e;
+        }
+    }
+    let mut left: HashMap<usize, usize> = HashMap::new();
+    for c in &chunks {
+        *left.entry(c.0).or_default() += 1;
+    }
+    // reference sequences of the contigs in work, dropped after their last chunk
+    let seqs: Mutex<(HashMap<usize, Arc<Vec<u8>>>, HashMap<usize, usize>)> = Mutex::new((HashMap::new(), left));
+    let next = AtomicU64::new(0);
+    let done = AtomicU64::new(0);
+    let nt = rayon::current_num_threads().max(1);
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, io::Result<Vec<caller::Call>>)>();
+    let pad = 1000u64;
+    std::thread::scope(|sc| -> io::Result<usize> {
+        for _ in 0..nt {
+            let tx = tx.clone();
+            let (chunks, seqs, next, done) = (&chunks, &seqs, &next, &done);
+            sc.spawn(move || {
+                let mut rd = reads::Reader::open(&o.bam, Some(&o.reference));
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed) as usize;
+                    if i >= chunks.len() {
+                        break;
+                    }
+                    let (ci, s, e) = chunks[i];
+                    let chrom = &regions[ci].0;
+                    let res = (|| -> io::Result<Vec<caller::Call>> {
+                        let seq = {
+                            let mut g = seqs.lock().unwrap();
+                            match g.0.get(&ci) {
+                                Some(x) => x.clone(),
+                                None => {
+                                    let x = Arc::new(fa.contig(chrom)?);
+                                    g.0.insert(ci, x.clone());
+                                    x
+                                }
+                            }
+                        };
+                        let rd = rd.as_mut().map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
+                        let fs = s.saturating_sub(p.window_margin + 200);
+                        let fe = (e + p.window_margin + 200).min(seq.len() as u64);
+                        let mut raw = vec![];
+                        let t_f = Instant::now();
+                        rd.fetch(chrom, fs, fe, &mut |r| raw.push(r))?;
+                        caller::prof::add(4, t_f.elapsed(), raw.len() as u64);
+                        let rds = caller::prepare_reads(raw, p);
+                        let lo = rds.iter().map(|r| r.start).min().unwrap_or(fs).min(fs).saturating_sub(pad);
+                        let hi = (rds.iter().map(|r| r.end).max().unwrap_or(fe).max(fe) + pad).min(seq.len() as u64);
+                        let t_w = Instant::now();
+                        let calls = caller::call_window(&rds, &seq[lo as usize..hi as usize], lo, chrom, s, e, p);
+                        caller::prof::add(6, t_w.elapsed(), 1);
+                        drop(seq);
+                        let mut g = seqs.lock().unwrap();
+                        let l = g.1.get_mut(&ci).unwrap();
+                        *l -= 1;
+                        if *l == 0 {
+                            g.0.remove(&ci);
+                        }
+                        Ok(calls)
+                    })();
+                    let d = done.fetch_add(e - s, Ordering::Relaxed) + (e - s);
+                    if std::env::var_os("CALLWGS_QUIET").is_none() {
+                        eprintln!("call-wgs: {chrom}:{}-{} fertig, {:.1} % ({:.0} s)", s + 1, e, 100.0 * d as f64 / total as f64, t0.elapsed().as_secs_f64());
+                    }
+                    if tx.send((i, res)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+        // in-order writer: results wait in a buffer until all earlier chunks are written
+        let mut buf: BTreeMap<usize, Vec<caller::Call>> = BTreeMap::new();
+        let mut want = 0usize;
+        let mut n_calls = 0usize;
+        for (i, r) in rx {
+            buf.insert(i, r?);
+            while let Some(calls) = buf.remove(&want) {
+                n_calls += calls.len();
+                caller::write_vcf_records(out, &calls)?;
+                want += 1;
+            }
+        }
+        Ok(n_calls)
+    })
 }
 
 fn main() {
