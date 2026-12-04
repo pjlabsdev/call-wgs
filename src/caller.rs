@@ -340,6 +340,9 @@ fn near(rs: &[Read], a: u64, b: u64) -> &[Read] {
     &rs[lo..hi.max(lo)]
 }
 
+static MAX_SPAN_CL: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CLUSTER_SPAN").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static PER_START: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_PER_START").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static SPLIT_12: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_SPLIT_12").is_ok_and(|v| v == "1"));
 static READ_HAPS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_READ_HAPS").is_ok_and(|v| v == "1"));
 static ASM_SKIP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_ASM_SKIP").is_ok_and(|v| v == "1"));
 static GT_CAP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
@@ -791,8 +794,23 @@ static MISMAP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::
 pub fn prepare_reads(raw: Vec<Read>, p: &Params) -> Vec<Read> {
     let t0 = std::time::Instant::now();
     let mut rs: Vec<Read> = Vec::with_capacity(raw.len());
+    // CALLWGS_PER_START=N: at most N reads per alignment start (GATK: 50), against pile-ups
+    let mut last = (u64::MAX, 0u32);
     for mut r in raw {
-        if usable(&r, p) {
+        if !usable(&r, p) {
+            continue;
+        }
+        if *PER_START > 0 {
+            if r.start == last.0 {
+                last.1 += 1;
+                if last.1 > *PER_START {
+                    continue;
+                }
+            } else {
+                last = (r.start, 1);
+            }
+        }
+        {
             clip_read(&mut r);
             if !r.seq.is_empty() && !r.cigar.is_empty() {
                 rs.push(r);
@@ -822,7 +840,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
     let mut clusters: Vec<Vec<Allele>> = vec![];
     for a in keys {
         match clusters.last_mut() {
-            Some(c) if a.pos <= c.iter().map(|x| x.pos + x.r#ref.len() as u64).max().unwrap() + 40 => c.push(a),
+            Some(c) if a.pos <= c.iter().map(|x| x.pos + x.r#ref.len() as u64).max().unwrap() + 40 && (*MAX_SPAN_CL == 0 || a.pos < c[0].pos + *MAX_SPAN_CL) => c.push(a),
             _ => clusters.push(vec![a]),
         }
     }
@@ -1260,7 +1278,30 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             let span = |sg: &Vec<usize>| {
                 (sg.iter().map(|&e| cl[e].pos).min().unwrap(), sg.iter().map(|&e| cl[e].pos + cl[e].r#ref.len() as u64).max().unwrap())
             };
-            let records: Vec<(Allele, Option<Vec<u8>>, (u8, u8))> = if bx != 0 && bx != by {
+            // CALLWGS_SPLIT_12=1: two alleles whose events sit at different positions (e.g. a deletion
+            // on one haplotype and a substitution inside it on the other) are written as one record
+            // per event, as GATK: an event inside the other allele's deletion gets the allele *
+            let separable = |s1: &Vec<usize>, s2: &Vec<usize>| s1.iter().all(|&a| s2.iter().all(|&b| a == b || cl[a].pos != cl[b].pos));
+            let records: Vec<(Allele, Option<Vec<u8>>, (u8, u8))> = if *SPLIT_12 && bx != 0 && bx != by && separable(&sigs[bx - 1], &sigs[by - 1]) {
+                let (s1, s2) = (&sigs[bx - 1], &sigs[by - 1]);
+                let mut ev: Vec<usize> = s1.iter().chain(s2.iter()).cloned().collect();
+                ev.sort_by_key(|&e| (cl[e].pos, e));
+                ev.dedup();
+                let covered = |e: usize, other: &Vec<usize>| other.iter().any(|&d| d != e && cl[d].r#ref.len() > cl[d].alt.len() && cl[e].pos > cl[d].pos && cl[e].pos < cl[d].pos + cl[d].r#ref.len() as u64);
+                ev.into_iter()
+                    .map(|e| {
+                        let (in1, in2) = (s1.contains(&e), s2.contains(&e));
+                        let other = if in1 { s2 } else { s1 };
+                        if in1 && in2 {
+                            (cl[e].clone(), None, (1u8, 1u8))
+                        } else if covered(e, other) {
+                            (cl[e].clone(), Some(b"*".to_vec()), (1, 2))
+                        } else {
+                            (cl[e].clone(), None, (0, 1))
+                        }
+                    })
+                    .collect()
+            } else if bx != 0 && bx != by {
                 let (s1, s2) = (&sigs[bx - 1], &sigs[by - 1]);
                 let ((p1, e1), (p2, e2)) = (span(s1), span(s2));
                 let (ps, pe) = (p1.min(p2), e1.max(e2));
