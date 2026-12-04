@@ -331,6 +331,17 @@ fn gapless_start(r: &Read, qa: usize, qb: usize) -> Option<u64> {
     None
 }
 
+static MQ_CAP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MQ_CAP").is_ok_and(|v| v == "1"));
+/// The reads (sorted by start) that can overlap [a, b): no read is longer than MAX_SPAN on the reference.
+const MAX_SPAN: u64 = 2000;
+fn near(rs: &[Read], a: u64, b: u64) -> &[Read] {
+    let lo = rs.partition_point(|r| r.start + MAX_SPAN < a);
+    let hi = rs.partition_point(|r| r.start < b);
+    &rs[lo..hi.max(lo)]
+}
+
+static READ_HAPS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_READ_HAPS").is_ok_and(|v| v == "1"));
+static ASM_SKIP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_ASM_SKIP").is_ok_and(|v| v == "1"));
 static GT_CAP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
 static MATE_CAP: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MATE_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
@@ -403,9 +414,14 @@ fn adjust_overlapping_mates(rs: &mut [Read]) {
 /// read position from the tandem repeat around it in the read, Q = max(10, round(41 - e^(L/3pi))),
 /// L = repeat units (unit 1-8 bases) capped at 20; Q40 outside repeats, about Q33 in long ones.
 fn gap_open_quals(read: &[u8]) -> Vec<f64> {
+    gap_open_quals_range(read, 0, read.len())
+}
+
+/// gap-open qualities of the read positions a..b only (the repeat context still comes from the whole read)
+fn gap_open_quals_range(read: &[u8], a: usize, b: usize) -> Vec<f64> {
     let n = read.len();
     let up = |b: u8| b.to_ascii_uppercase();
-    (0..n)
+    (a..b)
         .map(|i| {
             // repeat unit ending at i (backward) with more than one copy, the shortest first
             let mut best: Option<(usize, usize)> = None; // (unit length, copies backward)
@@ -773,6 +789,7 @@ static MISMAP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::
 
 /// Prepare reads of a window for calling: usable records, clipped as GATK, overlapping mates adjusted.
 pub fn prepare_reads(raw: Vec<Read>, p: &Params) -> Vec<Read> {
+    let t0 = std::time::Instant::now();
     let mut rs: Vec<Read> = Vec::with_capacity(raw.len());
     for mut r in raw {
         if usable(&r, p) {
@@ -783,6 +800,9 @@ pub fn prepare_reads(raw: Vec<Read>, p: &Params) -> Vec<Read> {
         }
     }
     adjust_overlapping_mates(&mut rs);
+    // by start, so a cluster finds its reads by binary search (clipping can move a start)
+    rs.sort_by_key(|r| r.start);
+    prof::add(5, t0.elapsed(), rs.len() as u64);
     rs
 }
 
@@ -819,13 +839,20 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
         let n_sub = cl.len();
         // local assembly over the cluster window: complex alleles the aligner placed differently
         let mut asm_haps: Vec<Vec<Allele>> = vec![];
-        if p.assemble {
+        // CALLWGS_ASM_SKIP=1: a cluster of substitutions only, where no read over it has a gap or a
+        // soft clip, holds nothing an assembly could find; it is not assembled
+        let simple = *ASM_SKIP && cl0.iter().all(|a| a.r#ref.len() == 1 && a.alt.len() == 1) && {
+            let cs0 = cl0[0].pos;
+            let ce0 = cl0.iter().map(|a| a.pos + 1).max().unwrap();
+            near(rs, cs0.saturating_sub(50), ce0 + 50).iter().filter(|r| r.start < ce0 + 50 && r.end + 50 > cs0).all(|r| r.cigar.iter().all(|c| c.0 == Op::Match))
+        };
+        if p.assemble && !simple {
             let cs0 = cl0.iter().map(|a| a.pos).min().unwrap();
             let ce0 = cl0.iter().map(|a| a.pos + a.r#ref.len() as u64).max().unwrap();
             let ws0 = cs0.saturating_sub(p.flank as u64).max(off);
             let we0 = (ce0 + p.flank as u64).min(off + rf.len() as u64);
             let refw = &rf[(ws0 - off) as usize..(we0 - off) as usize];
-            let reads: Vec<(&[u8], &[u8])> = rs
+            let reads: Vec<(&[u8], &[u8])> = near(rs, ws0, we0)
                 .iter()
                 .filter(|r| r.start < we0 && r.end > ws0)
                 .map(|r| {
@@ -892,9 +919,34 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             .collect();
         let free: Vec<usize> = (0..n_sub).filter(|&i| !conflict[i]).collect();
         let mut haps: Vec<Vec<usize>> = vec![];
-        for mask in 0u32..(1u32 << free.len()) {
+        // CALLWGS_READ_HAPS=1 with more than 2 candidates: instead of every combination, the
+        // reference, each candidate alone and every combination seen together in at least
+        // `min_support` fragments (real haplotypes show up in reads, random combinations do not)
+        let masks: Vec<u32> = if *READ_HAPS && free.len() > 2 {
+            let mut by_frag: HashMap<&[u8], u32> = HashMap::new();
+            for (bit, &i) in free.iter().enumerate() {
+                if let Some((_, names)) = cands.get(&cl[i]) {
+                    for nm in names {
+                        *by_frag.entry(nm.as_slice()).or_insert(0) |= 1 << bit;
+                    }
+                }
+            }
+            let mut cnt: HashMap<u32, u32> = HashMap::new();
+            for &m in by_frag.values() {
+                *cnt.entry(m).or_insert(0) += 1;
+            }
+            let mut v: Vec<u32> = vec![0];
+            v.extend((0..free.len()).map(|b| 1u32 << b));
+            let mut seen: Vec<u32> = cnt.into_iter().filter(|&(m, c)| c >= p.min_support && m.count_ones() > 1).map(|(m, _)| m).collect();
+            seen.sort();
+            v.extend(seen);
+            v
+        } else {
+            (0u32..(1u32 << free.len())).collect()
+        };
+        for mask in masks {
             let set: Vec<usize> = (0..free.len()).filter(|i| mask & (1 << i) != 0).map(|i| free[i]).collect();
-            if no_overlap(&set) {
+            if no_overlap(&set) && !haps.contains(&set) {
                 haps.push(set);
             }
         }
@@ -937,7 +989,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             None => (ws, we),
         };
         let seqs: Vec<Vec<u8>> = haps.iter().map(|h| haplotype(rf, off, ws, we, &h.iter().map(|&i| &cl[i]).collect::<Vec<_>>())).collect();
-        let rds: Vec<&Read> = rs.iter().filter(|r| r.start < ce && r.end > cs).collect();
+        let rds: Vec<&Read> = near(rs, cs, ce).iter().filter(|r| r.start < ce && r.end > cs).collect();
         if rds.is_empty() {
             continue;
         }
@@ -969,7 +1021,6 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             .iter()
             .zip(&quals)
             .map(|(r, q)| {
-                let gq = gap_open_quals(&r.seq);
                 let (qa, qb) = match trim_win {
                     Some((ta, tb)) => query_range(r, ta, tb),
                     None => (0, r.seq.len()),
@@ -981,6 +1032,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     if let Some(start) = gapless_start(r, qa, qb) {
                         if start >= ws && start + (qb - qa) as u64 <= we {
                             let o = (start - ws) as usize;
+                            prof::add(7, std::time::Duration::ZERO, 1);
                             return seqs
                                 .iter()
                                 .map(|h| {
@@ -996,12 +1048,13 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                         }
                     }
                 }
-                let rr = ReadRows::new(&r.seq[qa..qb], &q[qa..qb], &gq[qa..qb]);
+                prof::add(3, std::time::Duration::ZERO, 1);
+                let gq = gap_open_quals_range(&r.seq, qa, qb);
+                let rr = ReadRows::new(&r.seq[qa..qb], &q[qa..qb], &gq);
                 masks.iter().map(|h| pair_hmm(&rr, h)).collect()
             })
             .collect();
         prof::add(2, t_h.elapsed(), cells);
-        prof::add(3, std::time::Duration::ZERO, seqs.len() as u64);
         // one-strand alleles: an allele that only reads of one strand support while the other strand
         // covers the site with reads against it is a sequencing artifact (e.g. phasing errors after a
         // long homopolymer); haplotypes containing it are not considered
@@ -1066,7 +1119,8 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                 .collect();
             let la: Vec<Vec<f64>> = lik
                 .iter()
-                .map(|l| {
+                .zip(&rds)
+                .map(|(l, rd)| {
                     let mut v = vec![-1e9f64; k + 1];
                     for &(x, idx) in &hap_idx {
                         v[idx] = v[idx].max(l[x]);
@@ -1076,11 +1130,14 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     // read whose mismatches fit a large indel perfectly must not outweigh dozens of
                     // reference reads. 5.0 instead of 4.5: at 4.5 HG007 NovaSeq chr13:32347011
                     // T>TTTTATAAAA (2 of 7 reads, true 0/1) fell to QUAL 29.8, just below the call limit
-                    if *MISMAP > 0.0 {
+                    // CALLWGS_MQ_CAP=1: the read's own mapping quality bounds it as well (MAPQ 20: the
+                    // read is elsewhere with probability 1 %, so it argues at most 2 log10)
+                    let cap = if *MQ_CAP { MISMAP.min(rd.mapq as f64 / 10.0) } else { *MISMAP };
+                    if cap > 0.0 {
                         let mx = v.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
                         for x in v.iter_mut() {
                             if *x > -1e8 {
-                                *x = x.max(mx - *MISMAP);
+                                *x = x.max(mx - cap);
                             }
                         }
                     }
@@ -1337,15 +1394,15 @@ mod stutter_tests {
 /// Time and counts per step (CALLWGS_PROFILE=1): 0 candidates, 1 assembly, 2 pair-HMM, 3 haplotypes.
 pub mod prof {
     use std::sync::atomic::{AtomicU64, Ordering};
-    static NS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-    static N: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+    static NS: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
+    static N: [AtomicU64; 8] = [const { AtomicU64::new(0) }; 8];
     pub fn add(i: usize, d: std::time::Duration, n: u64) {
         NS[i].fetch_add(d.as_nanos() as u64, Ordering::Relaxed);
         N[i].fetch_add(n, Ordering::Relaxed);
     }
     pub fn report() {
         if std::env::var_os("CALLWGS_PROFILE").is_some() {
-            for (i, name) in ["candidates", "assembly", "pair-HMM (cells)", "haplotypes"].iter().enumerate() {
+            for (i, name) in ["candidates", "assembly", "pair-HMM (cells)", "pair-HMM reads", "fetch (reads)", "prepare", "cluster total", "fast-path reads"].iter().enumerate() {
                 eprintln!("profile {name}: {:.1} s, n {}", NS[i].load(Ordering::Relaxed) as f64 / 1e9, N[i].load(Ordering::Relaxed));
             }
         }

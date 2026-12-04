@@ -125,11 +125,15 @@ fn run_call(o: Opts) -> io::Result<()> {
                     let fs = s.saturating_sub(p.window_margin + 200);
                     let fe = (e + p.window_margin + 200).min(seq.len() as u64);
                     let mut raw = vec![];
+                    let t_f = Instant::now();
                     rd.fetch(chrom, fs, fe, &mut |r| raw.push(r))?;
+                    caller::prof::add(4, t_f.elapsed(), raw.len() as u64);
                     let rds = caller::prepare_reads(raw, p);
                     let lo = rds.iter().map(|r| r.start).min().unwrap_or(fs).min(fs).saturating_sub(pad);
                     let hi = (rds.iter().map(|r| r.end).max().unwrap_or(fe).max(fe) + pad).min(seq.len() as u64);
+                    let t_w = Instant::now();
                     let calls = caller::call_window(&rds, &seq[lo as usize..hi as usize], lo, chrom, s, e, p);
+                    caller::prof::add(6, t_w.elapsed(), 1);
                     let d = done.fetch_add(e - s, Ordering::Relaxed) + (e - s);
                     if std::env::var_os("CALLWGS_QUIET").is_none() {
                         eprintln!("call-wgs: {chrom}:{}-{} fertig, {:.1} % ({:.0} s)", s + 1, e, 100.0 * d as f64 / total as f64, t0.elapsed().as_secs_f64());
