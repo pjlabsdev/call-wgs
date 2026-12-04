@@ -818,6 +818,38 @@ fn haplotype(rf: &[u8], off: u64, ws: u64, we: u64, alleles: &[&Allele]) -> Vec<
 
 /// Length of the longest tandem repeat tract (unit 1 to 4 bases, at least 2 copies) in the reference
 /// that touches [i, i + len] (0-based offsets into `rf`).
+static HP_STUTTER: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_HP_STUTTER").is_ok_and(|v| v == "1"));
+
+/// Longest homopolymer run that one of the site's indels lengthens or shortens (0 if none does):
+/// the inserted or deleted bases are all the base of the run that follows the anchor.
+fn hp_run(rf: &[u8], off: u64, cl: &[Allele], site: &[usize]) -> usize {
+    let mut best = 0;
+    for &a in site {
+        let (r, x) = (&cl[a].r#ref, &cl[a].alt);
+        if r.len() == x.len() || r.is_empty() || x.is_empty() {
+            continue;
+        }
+        let ch = if r.len() > x.len() { &r[x.len()..] } else { &x[r.len()..] };
+        let c = ch[0].to_ascii_uppercase();
+        if ch.iter().any(|b| b.to_ascii_uppercase() != c) {
+            continue;
+        }
+        let i = (cl[a].pos - off) as usize + 1;
+        if i >= rf.len() {
+            continue;
+        }
+        let (mut l, mut b) = (i, i);
+        while b < rf.len() && rf[b].to_ascii_uppercase() == c {
+            b += 1;
+        }
+        while l > 0 && rf[l - 1].to_ascii_uppercase() == c {
+            l -= 1;
+        }
+        best = best.max(b - l);
+    }
+    best
+}
+
 fn tract_len(rf: &[u8], i: usize, len: usize) -> usize {
     let up = |b: u8| b.to_ascii_uppercase();
     let hi = (i + len + 1).min(rf.len());
@@ -1296,6 +1328,17 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                 (true, false) => cap,
                 (false, true) => *GT_CAP,
                 (false, false) => 0.0,
+            };
+            // CALLWGS_HP_STUTTER=1: in a long homopolymer a read shows a neighbouring run length far
+            // more often than Q-scores say (HG002 chr20, true 1/1 one-base indels: reference reads
+            // median 3 % at runs of 16-19, 6 % at 20-23, 17 % at 24+), so the cap follows the run
+            // length: s(L) = min(0.25, 0.002 e^(0.17 L)), a read argues at most -log10 s(L) against
+            let cap = match (*HP_STUTTER && all_indel && k == 1, hp_run(rf, off, &cl, &site)) {
+                (true, l) if l >= 14 => {
+                    let c = -(0.002 * (0.17 * l as f64).exp()).min(0.25).log10();
+                    if cap > 0.0 { cap.min(c) } else { c }
+                }
+                _ => cap,
             };
             let la_c: Option<Vec<Vec<f64>>> = (cap > 0.0).then(|| {
                 la.iter()
