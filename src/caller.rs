@@ -956,6 +956,35 @@ pub fn prepare_reads(raw: Vec<Read>, p: &Params) -> Vec<Read> {
     rs
 }
 
+static TRACT_JOIN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRACT_JOIN").is_ok_and(|v| v == "1"));
+
+/// How far a candidate pulls later candidates into its cluster: 40 bp past its end, and with
+/// CALLWGS_TRACT_JOIN=1 an indel also to the end of the repeat tract it sits in (two indels in one
+/// long tract are often the two haplotypes of one site: HG002 chr20:20939447 C>CTCTT and
+/// 20939498 17-bp deletion, 51 bp apart in a 60-bp CTTT tract, each alone looked 1/1 or wrong)
+fn reach(rf: &[u8], off: u64, x: &Allele) -> u64 {
+    let e = x.pos + x.r#ref.len() as u64 + 40;
+    if !*TRACT_JOIN || x.r#ref.len() == x.alt.len() || x.pos < off {
+        return e;
+    }
+    let i = (x.pos - off) as usize + 1;
+    let up = |b: u8| b.to_ascii_uppercase();
+    let mut best = i;
+    for u in 1..=6usize {
+        if i + u > rf.len() {
+            break;
+        }
+        let mut b = i + u;
+        while b < rf.len() && up(rf[b]) == up(rf[b - u]) {
+            b += 1;
+        }
+        if b - i >= 2 * u {
+            best = best.max(b);
+        }
+    }
+    e.max(off + best as u64 + 1)
+}
+
 /// Call variants whose cluster starts in [start, end) (0-based) of `chrom`. `rf` is the reference
 /// from `off` on (upper case) and must cover the reads plus a margin; `rs` are the prepared reads
 /// overlapping the window with its margin. Candidates are grouped into clusters (gaps <= 40 bp);
@@ -972,7 +1001,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
     let mut clusters: Vec<Vec<Allele>> = vec![];
     for a in keys {
         match clusters.last_mut() {
-            Some(c) if a.pos <= c.iter().map(|x| x.pos + x.r#ref.len() as u64).max().unwrap() + 40 && (*MAX_SPAN_CL == 0 || a.pos < c[0].pos + *MAX_SPAN_CL) => c.push(a),
+            Some(c) if a.pos <= c.iter().map(|x| reach(rf, off, x)).max().unwrap() && (*MAX_SPAN_CL == 0 || a.pos < c[0].pos + *MAX_SPAN_CL) => c.push(a),
             _ => clusters.push(vec![a]),
         }
     }
