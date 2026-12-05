@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- `CALLWGS_CLIP_TRIGGER=3`: Mindestens 3 Reads mit langem Soft-Clip (20+ Basen) auf 10 bp ohne Kandidaten in 100 bp öffnen einen Cluster nur für die Assemblierung; dort zählen die abgeschnittenen Basen als Beleg (lange Insertionen ohne CIGAR-Ereignis, wie GATKs aktive Regionen). chr20 Indel FN+FP: HG003 173→169, HG004 194→192; SNV und Zeit gleich.
 - `CALLWGS_CONFLICT_SEQ=3`: Ein Indel-Kandidat mit mindestens 3 Fragmenten, der ein assembliertes Indel überlappt, fällt nur noch weg, wenn er dieselbe Sequenz ergibt (andere Darstellung). Ein zweites Allel an derselben Stelle (T>TGG neben T>TG) bleibt, sodass 1/2 möglich wird. chr20 Indel FN+FP: HG003 181→173, HG004 207→194, HG002 185→171; Q100 HG002 Indel F1 0,9310→0,9331; SNV gleich.
 - Modelle v2 (`CALLWGS_MODEL=2`, `CALLWGS_GT_MODEL=2`, Schwelle 0,5): trainiert auf HG002 chr17-22 (484.712 Stellen, 28 Merkmale), statt nur chr20. chr20 FN+FP: HG003 SNV 474→433, Indel 180→181; HG004 SNV 507→457, Indel 231→207 (GATK HC: 1.117/176, 1.192/239).
 - `CALLWGS_QUEUE=1`: eine Warteschlange von Stücken über alle Bereiche mit Schreiber in Genomreihenfolge (kein Warten am Ende jedes Contigs). `CALLWGS_GCIO_BAM=1`: BAM-Datensätze direkt aus gc-io statt noodles (Lesen 48→17 s CPU). Überlappende Mates über sortierte Positionslisten statt Hash-Tabellen je Base (Vorbereitung 50→18 s CPU). Alles byte-gleich (HG003 chr20); chr20 2:22→1:56 min, CPU 534→459 s (GATK HC 22 min).

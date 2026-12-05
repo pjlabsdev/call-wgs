@@ -1224,6 +1224,8 @@ static PRIOR12: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env:
 
 static CONFLICT_SEQ: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CONFLICT_SEQ").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
+static CLIP_TRIGGER: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CLIP_TRIGGER").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+
 static MAX_DEPTH: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MAX_DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
 static TRACT_JOIN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRACT_JOIN").is_ok_and(|v| v == "1"));
@@ -1300,6 +1302,43 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             cands[a].0 as f64 >= *CAND_AF * d
         });
     }
+    // CALLWGS_CLIP_TRIGGER=N: N or more reads soft-clipped (20+ bases) within 10 bp of each other,
+    // with no candidate within 100 bp, open a cluster for the assembly alone (marked by an allele
+    // with REF == ALT that is never genotyped), as GATK's active regions do: long insertions whose
+    // reads all end in clips leave no CIGAR event (HG003 chr20:53632114 +42 bp, 52639314 +21 bp)
+    if *CLIP_TRIGGER > 0 {
+        let mut clips: Vec<u64> = vec![];
+        for r in rs {
+            if r.cigar.first().is_some_and(|c| c.0 == Op::SoftClip && c.1 >= p.long_clip) {
+                clips.push(r.start);
+            }
+            if r.cigar.last().is_some_and(|c| c.0 == Op::SoftClip && c.1 >= p.long_clip) {
+                clips.push(r.end);
+            }
+        }
+        clips.sort_unstable();
+        let mut kpos: Vec<u64> = keys.iter().map(|a| a.pos).collect();
+        kpos.sort_unstable();
+        let mut i = 0;
+        while i < clips.len() {
+            let mut j = i;
+            while j + 1 < clips.len() && clips[j + 1] <= clips[i] + 10 {
+                j += 1;
+            }
+            let x = clips[i];
+            if j + 1 - i >= *CLIP_TRIGGER as usize && x >= lo && x < hi && x >= off + p.flank as u64 && x + p.flank as u64 + 1 <= off + rf.len() as u64 {
+                let k = kpos.partition_point(|&y| y + 100 < x);
+                if k >= kpos.len() || kpos[k] > x + 100 {
+                    let b = rf[(x - off) as usize];
+                    keys.push(Allele { pos: x, r#ref: vec![b], alt: vec![b] });
+                    kpos.insert(k, x);
+                }
+                i = j + 1;
+            } else {
+                i += 1;
+            }
+        }
+    }
     keys.sort();
     // clusters of candidates
     let mut clusters: Vec<Vec<Allele>> = vec![];
@@ -1315,7 +1354,8 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
     for cl0 in clusters {
         let _g = prof::ClusterGuard::new(&n_calls);
         // alignment candidates: the best supported 5 of a cluster form all combinations
-        let mut cl = cl0.clone();
+        let trigger = cl0.iter().any(|a| a.r#ref == a.alt);
+        let mut cl: Vec<Allele> = cl0.iter().filter(|a| a.r#ref != a.alt).cloned().collect();
         if cl.len() > 5 {
             cl.sort_by_key(|a| std::cmp::Reverse(cands[a].0));
             cl.truncate(5);
@@ -1344,8 +1384,8 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     // long soft clips are not used
                     // (CALLWGS_ASM_CLIPS=1: they are, as in GATK: a read clipped at an insertion
                     // longer than the aligner's gap carries the inserted sequence only in its clip)
-                    let a = match r.cigar.first() { Some(&(Op::SoftClip, k)) if k >= p.long_clip && !*ASM_CLIPS => k as usize, _ => 0 };
-                    let b = match r.cigar.last() { Some(&(Op::SoftClip, k)) if k >= p.long_clip && !*ASM_CLIPS => r.seq.len() - k as usize, _ => r.seq.len() };
+                    let a = match r.cigar.first() { Some(&(Op::SoftClip, k)) if k >= p.long_clip && !*ASM_CLIPS && !trigger => k as usize, _ => 0 };
+                    let b = match r.cigar.last() { Some(&(Op::SoftClip, k)) if k >= p.long_clip && !*ASM_CLIPS && !trigger => r.seq.len() - k as usize, _ => r.seq.len() };
                     let b = b.max(a);
                     (&r.seq[a..b], &r.qual[a..b])
                 })
@@ -1394,6 +1434,9 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     cl.push(a.clone());
                 }
             }
+        }
+        if cl.is_empty() {
+            continue;
         }
         let cs = cl.iter().map(|a| a.pos).min().unwrap();
         let ce = cl.iter().map(|a| a.pos + a.r#ref.len() as u64).max().unwrap();
@@ -1518,10 +1561,11 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                 let mut q: Vec<u8> = r.qual.iter().map(|&q| if q == 0 { 0 } else if q < p.low_base_q { 6 } else { q.min(r.mapq) }).collect();
                 // long soft clips (chimeric or junk read ends) are no evidence: uninformative; short
                 // ones stay (a read ending inside a homopolymer is often clipped by a few bases)
-                if let Some(&(Op::SoftClip, k)) = r.cigar.first().filter(|c| c.1 >= p.long_clip) {
+                // (in a cluster opened by clips, CALLWGS_CLIP_TRIGGER, the clipped bases are the evidence)
+                if let Some(&(Op::SoftClip, k)) = r.cigar.first().filter(|c| c.1 >= p.long_clip && !trigger) {
                     q.iter_mut().take(k as usize).for_each(|x| *x = 0);
                 }
-                if let Some(&(Op::SoftClip, k)) = r.cigar.last().filter(|c| c.1 >= p.long_clip) {
+                if let Some(&(Op::SoftClip, k)) = r.cigar.last().filter(|c| c.1 >= p.long_clip && !trigger) {
                     let n = q.len();
                     q.iter_mut().skip(n.saturating_sub(k as usize)).for_each(|x| *x = 0);
                 }
