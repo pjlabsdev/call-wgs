@@ -1206,6 +1206,11 @@ static GT_MODEL: std::sync::LazyLock<Option<crate::gbdt::Model>> = std::sync::La
         _ => None,
     }
 });
+/// CALLWGS_GT_THR_HET: own threshold for turning a called 0/1 into 1/1 (HG003 chr20: most wrong
+/// flips went this way, with a third or more of the reads on the reference). Measured 5.12.:
+/// 0.2 HG003 indel 173->163 but HG004 194->198 (true 1/1 with 10 of 27 stutter reads), 0.05 worse
+/// on both; not adopted
+static GT_THR_HET: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_THR_HET").ok().and_then(|v| v.parse().ok()).unwrap_or(*GT_THR));
 static GT_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_THR").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5));
 
 static KEEP12: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_KEEP12").is_ok_and(|v| v == "1"));
@@ -1944,7 +1949,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     filters.insert(0, "ML");
                 }
             }
-            let flip = GT_MODEL.as_ref().is_some_and(|m| fx.get(2).is_some_and(|&k| k < 1.5) && records.iter().all(|r| r.1.is_none()) && m.prob(&fx) < *GT_THR);
+            let flip = GT_MODEL.as_ref().is_some_and(|m| fx.get(2).is_some_and(|&k| k < 1.5) && records.iter().all(|r| r.1.is_none()) && m.prob(&fx) < if bx == 0 { *GT_THR_HET } else { *GT_THR });
             let feat = if *FEATURES { feat } else { vec![] };
             for (allele, alts, gt) in records {
                 let gt = if flip { if gt == (0, 1) { (1, 1) } else if gt == (1, 1) { (0, 1) } else { gt } } else { gt };
