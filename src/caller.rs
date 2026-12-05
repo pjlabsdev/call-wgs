@@ -1217,6 +1217,8 @@ static STRAND_ML: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::e
 // and het^2 folded them into 1/1 (HG003 chr20 6794936 CTT>C,CT: 1/2 lost to 2/2 by the prior alone)
 static PRIOR12: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_PRIOR12").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
 
+static CONFLICT_SEQ: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CONFLICT_SEQ").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+
 static MAX_DEPTH: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MAX_DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
 static TRACT_JOIN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRACT_JOIN").is_ok_and(|v| v == "1"));
@@ -1398,7 +1400,26 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
         // representation of that allele and is left out (representations must not be mixed).
         let no_overlap = |set: &[usize]| set.iter().enumerate().all(|(x, &i)| set[x + 1..].iter().all(|&j| !overlaps(&cl[i], &cl[j])));
         let conflict: Vec<bool> = (0..n_sub)
-            .map(|i| asm_haps.iter().flatten().any(|e| e != &cl[i] && overlaps(e, &cl[i])))
+            .map(|i| {
+                asm_haps.iter().flatten().any(|e| {
+                    if e == &cl[i] || !overlaps(e, &cl[i]) {
+                        return false;
+                    }
+                    // CALLWGS_CONFLICT_SEQ=N: only another representation of the same sequence
+                    // conflicts; a different allele at the same place (T>TGG next to an assembled
+                    // T>TG) stays a candidate (HG003 chr20: 1/2 sites in repeats called 1/1 because
+                    // the assembly kept only one of the two alleles)
+                    // only well supported candidates (CALLWGS_CONFLICT_SEQ=N fragments): noise
+                    // indels of a few reads in repeats crowded out the assembled haplotypes
+                    if *CONFLICT_SEQ == 0 || cands.get(&cl[i]).map_or(0, |c| c.0) < *CONFLICT_SEQ || e.r#ref.len() == e.alt.len() || cl[i].r#ref.len() == cl[i].alt.len() {
+                        return true;
+                    }
+                    let a = e.pos.min(cl[i].pos).saturating_sub(60).max(off);
+                    let b = (e.pos + e.r#ref.len() as u64).max(cl[i].pos + cl[i].r#ref.len() as u64);
+                    let b = (b + 60 + tract_len(rf, (cl[i].pos - off) as usize, cl[i].r#ref.len()) as u64).min(off + rf.len() as u64);
+                    haplotype(rf, off, a, b, &[e]) == haplotype(rf, off, a, b, &[&cl[i]])
+                })
+            })
             .collect();
         let free: Vec<usize> = (0..n_sub).filter(|&i| !conflict[i]).collect();
         let mut haps: Vec<Vec<usize>> = vec![];
