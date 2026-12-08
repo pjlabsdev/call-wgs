@@ -379,6 +379,7 @@ static PER_START: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::en
 static SPLIT_12: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_SPLIT_12").is_ok_and(|v| v == "1"));
 static CL_MAX: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CL_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(5));
 static CL_READ_HAPS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CL_READ_HAPS").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static PRIOR12_SUP: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_PRIOR12_SUP").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 static READ_HAPS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_READ_HAPS").is_ok_and(|v| v == "1"));
 static ASM_SKIP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_ASM_SKIP").is_ok_and(|v| v == "1"));
 static GT_CAP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
@@ -1781,6 +1782,18 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     .collect()
             });
             let het = |a: usize| if sigs[a - 1].iter().any(|&e| cl[e].r#ref.len() != cl[e].alt.len()) { p.het_indel } else { p.het_snv };
+            // CALLWGS_PRIOR12_SUP=N: two different alleles that each have at least N reads preferring
+            // them by more than 2 log10 over every other allele and REF get the prior of a
+            // homozygous allele instead of het^2 (HG003 chr20 6794936 CTT>C,CT: 21 and 4 reads,
+            // the likelihoods favoured 1/2 by 3 log10 and the het^2 prior turned it into 1/1)
+            let sup: Vec<u32> = (0..=k)
+                .map(|a| {
+                    if *PRIOR12_SUP == 0 {
+                        return 0;
+                    }
+                    la.iter().filter(|v| (0..=k).filter(|&o| o != a).all(|o| v[a] - v[o] > 2.0)).count() as u32
+                })
+                .collect();
             let mut gts: Vec<(usize, usize, f64)> = vec![];
             for x in 0..=k {
                 for y in x..=k {
@@ -1792,6 +1805,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                         (0, 0) => 0.0,
                         (0, b) => het(b).log10(),
                         (a, b) if a == b => (het(a) / 2.0).log10(),
+                        (a, b) if *PRIOR12_SUP > 0 && sup[a] >= *PRIOR12_SUP && sup[b] >= *PRIOR12_SUP => (het(a).min(het(b)) / 2.0).log10(),
                         (a, b) => het(a).log10() + if *PRIOR12 > 0.0 { PRIOR12.log10() } else { het(b).log10() },
                     };
                     gts.push((x, y, ll + prior));
@@ -1839,6 +1853,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     let prior = match (x, y) {
                         (0, b) => het(b).log10(),
                         (a, b) if a == b => (het(a) / 2.0).log10(),
+                        (a, b) if *PRIOR12_SUP > 0 && sup[a] >= *PRIOR12_SUP && sup[b] >= *PRIOR12_SUP => (het(a).min(het(b)) / 2.0).log10(),
                         (a, b) => het(a).log10() + if *PRIOR12 > 0.0 { PRIOR12.log10() } else { het(b).log10() },
                     };
                     let ll: f64 = lc.iter().map(|v| log10_sum2(v[x], v[y]) - 2f64.log10()).sum::<f64>() + prior;
