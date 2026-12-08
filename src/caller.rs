@@ -377,6 +377,8 @@ fn near(rs: &[Read], a: u64, b: u64) -> &[Read] {
 static MAX_SPAN_CL: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CLUSTER_SPAN").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 static PER_START: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_PER_START").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 static SPLIT_12: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_SPLIT_12").is_ok_and(|v| v == "1"));
+static CL_MAX: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CL_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(5));
+static CL_READ_HAPS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CL_READ_HAPS").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 static READ_HAPS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_READ_HAPS").is_ok_and(|v| v == "1"));
 static ASM_SKIP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_ASM_SKIP").is_ok_and(|v| v == "1"));
 static GT_CAP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
@@ -1356,9 +1358,13 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
         // alignment candidates: the best supported 5 of a cluster form all combinations
         let trigger = cl0.iter().any(|a| a.r#ref == a.alt);
         let mut cl: Vec<Allele> = cl0.iter().filter(|a| a.r#ref != a.alt).cloned().collect();
-        if cl.len() > 5 {
+        // CALLWGS_CL_MAX=N: keep N instead of 5 (dense het SNV runs lost their weakest SNV:
+        // HG003 chr20 5309435 between 5 called SNVs in 37 bp, 13 alt reads at MAPQ 60)
+        // (only clusters of substitutions: with indels it cost indel FN, HG003 87->106 at 6)
+        let cl_max = if cl.iter().all(|a| a.r#ref.len() == 1 && a.alt.len() == 1) { *CL_MAX } else { 5 };
+        if cl.len() > cl_max {
             cl.sort_by_key(|a| std::cmp::Reverse(cands[a].0));
-            cl.truncate(5);
+            cl.truncate(cl_max);
             cl.sort();
         }
         let n_sub = cl.len();
@@ -1474,7 +1480,9 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
         // CALLWGS_READ_HAPS=1 with more than 2 candidates: instead of every combination, the
         // reference, each candidate alone and every combination seen together in at least
         // `min_support` fragments (real haplotypes show up in reads, random combinations do not)
-        let masks: Vec<u32> = if *READ_HAPS && free.len() > 2 {
+        // CALLWGS_CL_READ_HAPS=K: the same for clusters with more than K free candidates only
+        // (2^N combinations grow too fast once CL_MAX is raised)
+        let masks: Vec<u32> = if (*READ_HAPS && free.len() > 2) || (*CL_READ_HAPS > 0 && free.len() > *CL_READ_HAPS) {
             let mut by_frag: HashMap<&[u8], u32> = HashMap::new();
             for (bit, &i) in free.iter().enumerate() {
                 if let Some((_, names)) = cands.get(&cl[i]) {
