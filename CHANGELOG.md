@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- Fehlerbehebung: Ein Indel, das an einer Stückgrenze nach links ausgerichtet wird, stand in der VCF nach den Datensätzen des vorigen Stücks. HG002 30x ganzes Genom: 3 Datensätze (chr1:143250000, chr11:101500033, chr21:7250068), der Tabix-Index scheiterte (GCIO-I002), Lauf endete mit Fehler. Datensätze werden jetzt bis 10 kb vor dem Stückende zurückgehalten und stabil nach Position geschrieben; `CALLWGS_SORT_OUT=0` = alte Reihenfolge. chr20 HG003 sonst byte-gleich.
+- `CALLWGS_DEDUP=1`: Gleiche Datensätze (CHROM, POS, REF, ALT) nur einmal schreiben. Zwei durch CLUSTER_SPAN geteilte Cluster oder zwei Stücke assemblierten dieselbe Variante doppelt: chr20 HG003 304, HG004 336 Paare. SNV FP HG003 106→104, HG004 110→105, sonst gleich.
 - `CALLWGS_CLIP_TRIGGER=3`: Mindestens 3 Reads mit langem Soft-Clip (20+ Basen) auf 10 bp ohne Kandidaten in 100 bp öffnen einen Cluster nur für die Assemblierung; dort zählen die abgeschnittenen Basen als Beleg (lange Insertionen ohne CIGAR-Ereignis, wie GATKs aktive Regionen). chr20 Indel FN+FP: HG003 173→169, HG004 194→192; SNV und Zeit gleich.
 - `CALLWGS_CONFLICT_SEQ=3`: Ein Indel-Kandidat mit mindestens 3 Fragmenten, der ein assembliertes Indel überlappt, fällt nur noch weg, wenn er dieselbe Sequenz ergibt (andere Darstellung). Ein zweites Allel an derselben Stelle (T>TGG neben T>TG) bleibt, sodass 1/2 möglich wird. chr20 Indel FN+FP: HG003 181→173, HG004 207→194, HG002 185→171; Q100 HG002 Indel F1 0,9310→0,9331; SNV gleich.
 - Modelle v2 (`CALLWGS_MODEL=2`, `CALLWGS_GT_MODEL=2`, Schwelle 0,5): trainiert auf HG002 chr17-22 (484.712 Stellen, 28 Merkmale), statt nur chr20. chr20 FN+FP: HG003 SNV 474→433, Indel 180→181; HG004 SNV 507→457, Indel 231→207 (GATK HC: 1.117/176, 1.192/239).

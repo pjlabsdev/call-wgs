@@ -137,6 +137,7 @@ fn run_call(o: Opts) -> io::Result<()> {
     let total: u64 = regions.iter().map(|r| r.2 - r.1).sum();
     let done = AtomicU64::new(0);
     let mut n_calls = 0usize;
+    let mut sorter = SortOut::new();
     if std::env::var("CALLWGS_QUEUE").is_ok_and(|v| v == "1") {
         n_calls = run_queue(&o, &fa, &regions, p, &mut out, t0, total)?;
     } else {
@@ -176,11 +177,12 @@ fn run_call(o: Opts) -> io::Result<()> {
                     },
                 )
                 .collect();
-            for r in results {
+            for (r, &(_, e)) in results.into_iter().zip(&chunks) {
                 let calls = r?;
                 n_calls += calls.len();
-                caller::write_vcf_records(&mut out, &calls)?;
+                sorter.push(&mut out, calls, e)?;
             }
+            sorter.flush(&mut out)?;
         }
     }
     match out {
@@ -194,6 +196,70 @@ fn run_call(o: Opts) -> io::Result<()> {
     caller::prof::report();
     eprintln!("call-wgs: {n_calls} Varianten, {:.1} s", t0.elapsed().as_secs_f64());
     Ok(())
+}
+
+/// Writes chunk results in genome order. A call left-aligned across a chunk border (indel in a
+/// repeat that starts in the previous chunk) used to be written after the end of that chunk:
+/// HG002 30x whole genome had 3 such records (chr1:143250000, chr11:101500033, chr21:7250068),
+/// and the tabix index refused the file. Calls are held back until no later chunk can place one
+/// before them (SORT_HOLD bases before the chunk end), then written stably sorted by position.
+/// CALLWGS_SORT_OUT=0: old order.
+/// CALLWGS_DEDUP=1: of records with the same CHROM, POS, REF and ALT only the first is
+/// written. Two clusters cut by CLUSTER_SPAN, or two chunks, can both assemble a variant in
+/// their overlap: chr20 HG003 had 304 such pairs (31 both PASS), HG004 336; vcfeval SNV FP
+/// HG003 106->104, HG004 110->105, nothing else changed (keeping the higher QUAL or the PASS
+/// record gave the same numbers).
+struct SortOut {
+    on: bool,
+    dedup: bool,
+    pending: Vec<caller::Call>,
+}
+
+const SORT_HOLD: u64 = 10_000;
+
+impl SortOut {
+    fn new() -> Self {
+        let dedup = std::env::var("CALLWGS_DEDUP").is_ok_and(|v| v == "1");
+        SortOut { on: dedup || std::env::var("CALLWGS_SORT_OUT").map_or(true, |v| v != "0"), dedup, pending: vec![] }
+    }
+    /// calls of one chunk ending at `end`, chunks given in genome order
+    fn push(&mut self, out: &mut dyn Write, calls: Vec<caller::Call>, end: u64) -> io::Result<()> {
+        if !self.on {
+            return caller::write_vcf_records(out, &calls);
+        }
+        if let (Some(a), Some(b)) = (self.pending.first(), calls.first()) {
+            if a.chrom != b.chrom {
+                self.flush(out)?;
+            }
+        }
+        self.pending.extend(calls);
+        self.pending.sort_by_key(|c| c.allele.pos);
+        if self.dedup {
+            let mut seen: Vec<(u64, Vec<u8>, Vec<u8>, Option<Vec<u8>>)> = vec![];
+            self.pending.retain(|c| {
+                let k = (c.allele.pos, c.allele.r#ref.clone(), c.allele.alt.clone(), c.alt2.clone());
+                if seen.first().is_some_and(|x| x.0 != k.0) {
+                    seen.clear();
+                }
+                if seen.contains(&k) {
+                    false
+                } else {
+                    seen.push(k);
+                    true
+                }
+            });
+        }
+        let cut = self.pending.partition_point(|c| c.allele.pos + SORT_HOLD < end);
+        let rest = self.pending.split_off(cut);
+        caller::write_vcf_records(out, &self.pending)?;
+        self.pending = rest;
+        Ok(())
+    }
+    fn flush(&mut self, out: &mut dyn Write) -> io::Result<()> {
+        caller::write_vcf_records(out, &self.pending)?;
+        self.pending.clear();
+        Ok(())
+    }
 }
 
 /// CALLWGS_QUEUE=1: one queue of chunks over all regions in genome order, taken by the worker
@@ -284,14 +350,16 @@ fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], p: &ca
         let mut buf: BTreeMap<usize, Vec<caller::Call>> = BTreeMap::new();
         let mut want = 0usize;
         let mut n_calls = 0usize;
+        let mut sorter = SortOut::new();
         for (i, r) in rx {
             buf.insert(i, r?);
             while let Some(calls) = buf.remove(&want) {
                 n_calls += calls.len();
-                caller::write_vcf_records(out, &calls)?;
+                sorter.push(&mut *out, calls, chunks[want].2)?;
                 want += 1;
             }
         }
+        sorter.flush(&mut *out)?;
         Ok(n_calls)
     })
 }
@@ -313,5 +381,43 @@ fn main() {
     };
     if let Err(e) = res {
         die(&e.to_string());
+    }
+}
+
+#[cfg(test)]
+mod sort_out_tests {
+    use super::*;
+
+    fn call(pos: u64, r: &str, a: &str) -> caller::Call {
+        caller::Call {
+            chrom: "chr1".into(),
+            allele: caller::Allele { pos, r#ref: r.as_bytes().to_vec(), alt: a.as_bytes().to_vec() },
+            alt2: None,
+            filter: "PASS".into(),
+            fs: 0.0,
+            sor: 0.0,
+            qual: 50.0,
+            gt: (0, 1),
+            gq: 99,
+            ad: (10, 10),
+            dp: 20,
+            feat: vec![],
+        }
+    }
+
+    fn positions(v: &[u8]) -> Vec<u64> {
+        String::from_utf8_lossy(v).lines().map(|l| l.split('\t').nth(1).unwrap().parse().unwrap()).collect()
+    }
+
+    /// a call of the next chunk left-aligned before the chunk border (HG002 chr1:143250000)
+    /// is written in order, and an identical record from two clusters only once
+    #[test]
+    fn border_order_and_dedup() {
+        let mut so = SortOut { on: true, dedup: true, pending: vec![] };
+        let mut out = vec![];
+        so.push(&mut out, vec![call(100, "A", "G"), call(250_058, "C", "T"), call(250_098, "G", "C")], 250_000).unwrap();
+        so.push(&mut out, vec![call(249_999, "A", "AT"), call(250_098, "G", "C"), call(300_000, "T", "C")], 500_000).unwrap();
+        so.flush(&mut out).unwrap();
+        assert_eq!(positions(&out), vec![101, 250_000, 250_059, 250_099, 300_001]);
     }
 }
