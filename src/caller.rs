@@ -380,6 +380,7 @@ static SPLIT_12: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::en
 static CL_MAX: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CL_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(5));
 static CL_READ_HAPS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CL_READ_HAPS").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 static PRIOR12_SUP: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_PRIOR12_SUP").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static FLIP_MARGIN: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_FLIP_MARGIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
 static READ_HAPS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_READ_HAPS").is_ok_and(|v| v == "1"));
 static ASM_SKIP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_ASM_SKIP").is_ok_and(|v| v == "1"));
 static GT_CAP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
@@ -2015,7 +2016,21 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     filters.insert(0, "ML");
                 }
             }
-            let flip = GT_MODEL.as_ref().is_some_and(|m| fx.get(2).is_some_and(|&k| k < 1.5) && records.iter().all(|r| r.1.is_none()) && m.prob(&fx) < if bx == 0 { *GT_THR_HET } else { *GT_THR });
+            let mut flip = GT_MODEL.as_ref().is_some_and(|m| fx.get(2).is_some_and(|&k| k < 1.5) && records.iter().all(|r| r.1.is_none()) && m.prob(&fx) < if bx == 0 { *GT_THR_HET } else { *GT_THR });
+            // CALLWGS_FLIP_MARGIN=M: the model does not overturn a genotype that the uncapped read
+            // likelihoods (with priors) favour by more than M log10 over the other one (HG003 chr20:
+            // 1-base indels in homopolymers of 17-23, AD 16,8 / 9,18 / 9,14, 0/1 ahead by 13-22
+            // log10, were turned into 1/1)
+            // (indels only: for SNVs the model's flips against the likelihoods were right more often,
+            // SNV FN+FP HG003 431->446 with M=10)
+            if flip && *FLIP_MARGIN > 0.0 && by != 0 && records.iter().any(|r| r.0.r#ref.len() != r.0.alt.len()) {
+                let sc = |x: usize, y: usize| gts.iter().find(|g| g.0 == x && g.1 == y).map(|g| g.2);
+                if let (Some(h), Some(o)) = (sc(0, by), sc(by, by)) {
+                    if (h - o).abs() > *FLIP_MARGIN {
+                        flip = false;
+                    }
+                }
+            }
             let feat = if *FEATURES { feat } else { vec![] };
             for (allele, alts, gt) in records {
                 let gt = if flip { if gt == (0, 1) { (1, 1) } else if gt == (1, 1) { (0, 1) } else { gt } } else { gt };
