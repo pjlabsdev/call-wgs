@@ -381,6 +381,7 @@ static CL_MAX: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env
 static CL_READ_HAPS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CL_READ_HAPS").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 static PRIOR12_SUP: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_PRIOR12_SUP").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 static FLIP_MARGIN: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_FLIP_MARGIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+static CLIP_NEAR: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CLIP_NEAR").ok().and_then(|v| v.parse().ok()).unwrap_or(100));
 static READ_HAPS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_READ_HAPS").is_ok_and(|v| v == "1"));
 static ASM_SKIP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_ASM_SKIP").is_ok_and(|v| v == "1"));
 static GT_CAP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
@@ -1331,8 +1332,11 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             }
             let x = clips[i];
             if j + 1 - i >= *CLIP_TRIGGER as usize && x >= lo && x < hi && x >= off + p.flank as u64 && x + (p.flank as u64) < off + rf.len() as u64 {
-                let k = kpos.partition_point(|&y| y + 100 < x);
-                if k >= kpos.len() || kpos[k] > x + 100 {
+                // CALLWGS_CLIP_NEAR=d: free of candidates only within d bases instead of 100 (HG004
+                // chr20 16134624, 38-base insertion: 7 reads clipped there, SNV candidates 90 bp away)
+                let d = *CLIP_NEAR;
+                let k = kpos.partition_point(|&y| y + d < x);
+                if k >= kpos.len() || kpos[k] > x + d {
                     let b = rf[(x - off) as usize];
                     keys.push(Allele { pos: x, r#ref: vec![b], alt: vec![b] });
                     kpos.insert(k, x);
