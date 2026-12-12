@@ -679,7 +679,7 @@ fn hmm_banded_f32(rr: &ReadRows, hap: &HapMask, o: i64, half: usize) -> f64 {
             }
         }
         // the previous row's cells right of the new band stay zero for the next rows
-        if hi + 1 <= m + 1 {
+        if hi <= m {
             cm[hi + 1] = 0.0;
             ci[hi + 1] = 0.0;
             cd[hi + 1] = 0.0;
@@ -782,7 +782,7 @@ macro_rules! banded_lanes_body {
                     cd[j] = d_;
                 }
             }
-            if hi + 1 <= mmax + 1 {
+            if hi <= mmax {
                 cm[hi + 1] = z;
                 ci[hi + 1] = z;
                 cd[hi + 1] = z;
@@ -1329,7 +1329,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                 j += 1;
             }
             let x = clips[i];
-            if j + 1 - i >= *CLIP_TRIGGER as usize && x >= lo && x < hi && x >= off + p.flank as u64 && x + p.flank as u64 + 1 <= off + rf.len() as u64 {
+            if j + 1 - i >= *CLIP_TRIGGER as usize && x >= lo && x < hi && x >= off + p.flank as u64 && x + (p.flank as u64) < off + rf.len() as u64 {
                 let k = kpos.partition_point(|&y| y + 100 < x);
                 if k >= kpos.len() || kpos[k] > x + 100 {
                     let b = rf[(x - off) as usize];
@@ -2006,7 +2006,6 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             };
             // the models saw the features as written to the VCF, rounded to 4 decimals
             let fx: Vec<f32> = feat.iter().map(|x| format!("{x:.4}").parse().unwrap_or(f32::NAN)).collect();
-            let mut filters = filters;
             if let Some(m) = &*MODEL {
                 if m.prob(&fx) >= *MODEL_THR {
                     filters.clear();

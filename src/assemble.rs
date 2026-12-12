@@ -17,11 +17,10 @@ impl Hasher for FastHasher {
         self.0
     }
     fn write(&mut self, bytes: &[u8]) {
-        let mut ch = bytes.chunks_exact(8);
-        for c in &mut ch {
-            self.add(u64::from_le_bytes(c.try_into().unwrap()));
+        let (ch, r) = bytes.as_chunks::<8>();
+        for c in ch {
+            self.add(u64::from_le_bytes(*c));
         }
-        let r = ch.remainder();
         if !r.is_empty() {
             let mut b = [0u8; 8];
             b[..r.len()].copy_from_slice(r);
