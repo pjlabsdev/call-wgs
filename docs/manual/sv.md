@@ -43,6 +43,10 @@ Deletions, insertions and short duplications are written with their sequence; ot
 | `QUAL` | phred value of the probability that the call is false |
 | `GT:GQ:AD` | genotype, its quality, fragments without and with the variant |
 
+`PG` is the probability that the genotype is right. The flag `UNSURE` marks passed calls whose variant (QUAL) or
+genotype is less than 95 % probable, and all inversions, duplications of 5,000 bases or more and deletions above
+50,000 bases: they pass by rules that no truth set has confirmed.
+
 ## PREFIX.sv.json
 
 Schema `genome.sv.v1`. `tool` to `vcf` as in [output](output.md), and:
@@ -50,7 +54,7 @@ Schema `genome.sv.v1`. `tool` to `vcf` as in [output](output.md), and:
 | Field | Meaning |
 |---|---|
 | `records`, `pass`, `filtered` | records written, passed, rejected |
-| `deletion`, `insertion`, `duplication`, `inversion` | `n`, `het`, `hom`, `sizes` (number per length class) |
+| `deletion`, `insertion`, `duplication`, `inversion` | `n`, `unsure` (with the flag `UNSURE`), `het`, `hom`, `sizes` (number per length class) |
 | `size_from` | lower ends of the length classes |
 | `longest` | the 50 longest that passed |
 | `contigs` | numbers per chromosome |

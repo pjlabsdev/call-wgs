@@ -50,6 +50,8 @@ pub struct Sv {
     pub filter: &'static str,
     /// probability that the variant is real (learned)
     pub prob: f32,
+    /// probability that the written genotype is right; none for events no model learned
+    pub gt_prob: Option<f32>,
 }
 
 pub fn rc(s: &[u8]) -> Vec<u8> {
@@ -1106,7 +1108,7 @@ fn genotype<'a>(c: &Cand, near: &dyn Fn(u64, u64) -> &'a [Read], remote: &mut dy
         (lib.median) as f32,
         c.span as f32,
     ];
-    Some(Sv { chrom: chrom.to_string(), start: c.start, end: c.end, kind: c.kind, len, ins: c.ins.clone(), gt, gq, qual, alt: na, refc: nr, feat, filter: "PASS", prob: 1.0 })
+    Some(Sv { chrom: chrom.to_string(), start: c.start, end: c.end, kind: c.kind, len, ins: c.ins.clone(), gt, gq, qual, alt: na, refc: nr, feat, filter: "PASS", prob: 1.0, gt_prob: None })
 }
 
 /// places in the feature vector
@@ -1150,6 +1152,18 @@ fn context(v: &mut [Sv]) {
     }
 }
 
+/// CALLWGS_SV_SURE=0.95: a call that passes is marked UNSURE when the variant or its genotype is less
+/// probable than this, and always when no model learned its kind (inversions, duplications and
+/// deletions judged by rules: the truth sets hold too few). HG002 chr15, 16, 21, 22: 4 of 400 calls at
+/// 0.95 or more are false, 121 of 840 altogether. 0: no marks
+static SURE: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SV_SURE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+
+impl Sv {
+    pub fn unsure(&self) -> bool {
+        *SURE > 0.0 && self.filter == "PASS" && self.gt_prob.is_none_or(|g| self.prob.min(g) < *SURE)
+    }
+}
+
 /// Probability of every variant, and of several descriptions of one event the most probable:
 /// repeats give the same insertion or deletion at several places. A second one stays when both are
 /// heterozygous and of different length (two haplotypes).
@@ -1173,8 +1187,11 @@ fn judge(v: &mut Vec<Sv>, model: Option<&crate::gbdt::Model>, gt: Option<&crate:
         }
         x.prob = model.map_or(own, |m| m.prob(&x.feat));
         // the genotype is turned where the model finds it wrong
-        if gt.is_some_and(|m| m.prob(&x.feat) < 0.5) {
-            x.gt = if x.gt == (0, 1) { (1, 1) } else { (0, 1) };
+        if let Some(p) = gt.map(|m| m.prob(&x.feat)) {
+            if p < 0.5 {
+                x.gt = if x.gt == (0, 1) { (1, 1) } else { (0, 1) };
+            }
+            x.gt_prob = Some(p.max(1.0 - p));
         }
         x.filter = if x.prob < min { "LowQual" } else { "PASS" };
     }
@@ -1372,7 +1389,7 @@ pub fn counts(v: &[Sv], regions: &[(String, u64, u64)]) -> serde_json::Value {
         let of: Vec<&&Sv> = pass.iter().filter(|x| x.kind == k).collect();
         let hom = of.iter().filter(|x| x.gt == (1, 1)).count();
         let sizes: Vec<usize> = (0..SIZES.len()).map(|i| of.iter().filter(|x| x.len >= SIZES[i] && SIZES.get(i + 1).is_none_or(|n| x.len < *n)).count()).collect();
-        o[name(k)] = json!({"n": of.len(), "het": of.len() - hom, "hom": hom, "sizes": sizes});
+        o[name(k)] = json!({"n": of.len(), "unsure": of.iter().filter(|x| x.unsure()).count(), "het": of.len() - hom, "hom": hom, "sizes": sizes});
     }
     o["size_from"] = json!(SIZES);
     let mut order: Vec<&String> = regions.iter().map(|r| &r.0).collect();
@@ -1410,6 +1427,8 @@ pub fn write_vcf(f: &mut dyn io::Write, sample: &str, contigs: &[(String, u64)],
         "##INFO=<ID=SVTYPE,Number=1,Type=String,Description=\"Type of structural variant\">",
         "##INFO=<ID=SVLEN,Number=1,Type=Integer,Description=\"Length difference of ALT and REF\">",
         "##INFO=<ID=END,Number=1,Type=Integer,Description=\"End position\">",
+        "##INFO=<ID=PG,Number=1,Type=Float,Description=\"Probability that the genotype is right\">",
+        "##INFO=<ID=UNSURE,Number=0,Type=Flag,Description=\"Passed, but the variant or its genotype is not certain, or its kind was never checked against a truth set\">",
         "##INFO=<ID=FT,Number=.,Type=Float,Description=\"Features of the learned filter\">",
         "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">",
         "##FORMAT=<ID=GQ,Number=1,Type=Integer,Description=\"Genotype quality\">",
@@ -1439,12 +1458,13 @@ pub fn write_vcf(f: &mut dyn io::Write, sample: &str, contigs: &[(String, u64)],
         };
         writeln!(
             f,
-            "{}\t{}\tcallwgs_{t}_{i}\t{r}\t{a}\t{:.1}\t{}\tSVTYPE={t};SVLEN={l};END={}{}\tGT:GQ:AD\t{}/{}:{}:{},{}",
+            "{}\t{}\tcallwgs_{t}_{i}\t{r}\t{a}\t{:.1}\t{}\tSVTYPE={t};SVLEN={l};END={}{}{}\tGT:GQ:AD\t{}/{}:{}:{},{}",
             x.chrom,
             s,
             -10.0 * (1.0 - x.prob as f64).max(1e-6).log10(),
             x.filter,
             e,
+            if *SURE > 0.0 { format!("{}{}", x.gt_prob.map_or(String::new(), |g| format!(";PG={g:.3}")), if x.unsure() { ";UNSURE" } else { "" }) } else { String::new() },
             if std::env::var_os("CALLWGS_FEATURES").is_some() { format!(";FT={}", x.feat.iter().map(|v| format!("{v:.4}")).collect::<Vec<_>>().join(",")) } else { String::new() },
             x.gt.0,
             x.gt.1,

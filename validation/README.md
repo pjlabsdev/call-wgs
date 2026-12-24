@@ -77,6 +77,11 @@ truvari bench -b truth_21.vcf.gz -c q.vcf.gz -o ev21 --includebed bed_21.bed --p
 call-wgs-validate sv-count --tool call-wgs --group check --bench ev15,ev16,ev21,ev22
 ```
 
+`results/sv_unsure_hg002.tsv`: alle Funde (`all`) und nur die ohne `UNSURE` (`sure`); `results/cnv_unsure_hg002.tsv`
+dasselbe für Kopienzahlen am ganzen Genom. Die Grenze 0,95 wurde an chr15, 16, 21, 22 gewählt und an chr12 bis 14
+nachgeprüft (dort war vorher schon einmal gemessen worden), die Grenze 150 der Kopienzahlen am ganzen Genom derselben Probe.
+Die Zeilen mit `UNSURE` werden vor der Auswertung entfernt; was dann fehlt, zählt als übersehen.
+
 ### Kopienzahlen
 
 `results/cnv_hg002.tsv`: HG002, dieselbe Wahrheit, Ereignisse ab 5 000 Basen. Schwellen gewählt an chr1

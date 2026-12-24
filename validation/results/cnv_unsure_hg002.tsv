@@ -1,0 +1,9 @@
+calls	kind	found	false	missed	min_length
+all	deletion	286	16	232	2000
+all	duplication	15	68	55	2000
+sure	deletion	220	9	298	2000
+sure	duplication	0	0	70	2000
+all	deletion	119	7	102	5000
+all	duplication	14	31	34	5000
+sure	deletion	119	6	102	5000
+sure	duplication	0	0	48	5000

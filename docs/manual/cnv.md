@@ -34,6 +34,9 @@ bins left out, or more than 5 % of the reads map to several places; duplications
 | `BINS`, `GAPS`, `UNCLEAR` | bins that count, fraction left out, fraction of reads with unclear mapping |
 | `GT:CN:NC:CNF` | genotype (`./1` where the copies do not tell the alleles), copy number, copies expected, copies as measured |
 
+The flag `UNSURE` marks passed calls that are not certain: every duplication (two of three in HG002 were not in the
+truth), and deletions with QUAL below 150, most of them shorter than 5,000 bases.
+
 ## PREFIX.cnv.json
 
 Schema `genome.cnv.v1`. `tool` to `vcf` as in [output](output.md), and:
@@ -41,7 +44,7 @@ Schema `genome.cnv.v1`. `tool` to `vcf` as in [output](output.md), and:
 | Field | Meaning |
 |---|---|
 | `records`, `pass`, `filtered` | segments written, passed, rejected |
-| `deletion`, `duplication` | `n`, `bases`, `sizes` (number per length class) |
+| `deletion`, `duplication` | `n`, `unsure` (with the flag `UNSURE`), `bases`, `sizes` (number per length class) |
 | `size_from` | lower ends of the length classes |
 | `reads`, `bin`, `reads_per_bin`, `noise` | reads counted, bases per bin, reads per bin at two copies, spread of a bin relative to that |
 | `copies_x`, `copies_y`, `ploidy_x`, `ploidy_y` | copies of X and Y as measured and rounded (null without the chromosome) |
