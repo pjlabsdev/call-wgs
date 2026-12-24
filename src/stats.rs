@@ -172,7 +172,7 @@ impl Stats {
 
     pub fn depth(&self, name: &str) -> Option<f64> {
         let c = self.contigs.get(name)?;
-        (c.cov_bases > 0).then(|| c.cov_sum as f64 / c.cov_bases as f64)
+        (c.cov_bases > 0).then_some(c.cov_sum as f64 / c.cov_bases as f64)
     }
 
     /// mean depth over the autosomes called
@@ -184,7 +184,7 @@ impl Stats {
                 b += c.cov_bases;
             }
         }
-        (b > 0).then(|| s as f64 / b as f64)
+        (b > 0).then_some(s as f64 / b as f64)
     }
 
     /// Sex chromosomes from the depth of X and Y relative to the autosomes. Needs at least 5 Mb of

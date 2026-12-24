@@ -15,8 +15,15 @@ pub struct Val {
     pub sample: &'static str,
     pub snv: (u64, u64),
     pub indel: (u64, u64),
+    /// measured once with fixed settings
+    pub unseen: bool,
 }
-pub const VALIDATION: [Val; 2] = [Val { sample: "HG003", snv: (426, 1117), indel: (139, 176) }, Val { sample: "HG004", snv: (448, 1192), indel: (179, 239) }];
+pub const VALIDATION: [Val; 4] = [
+    Val { sample: "HG001", snv: (563, 1068), indel: (154, 193), unseen: true },
+    Val { sample: "HG005", snv: (448, 1050), indel: (127, 149), unseen: true },
+    Val { sample: "HG003", snv: (426, 1117), indel: (139, 176), unseen: false },
+    Val { sample: "HG004", snv: (448, 1192), indel: (179, 239), unseen: false },
+];
 
 /// lowest mean depth the validation covers well (samples of 30x and 35x were measured)
 const MIN_DEPTH: f64 = 25.0;
@@ -77,6 +84,7 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("m-hethom", "Das Verhältnis heterozygot zu homozygot hängt von der Herkunft ab (etwa 1,3 bis 2,2). Ein deutlich niedrigerer Wert kann auf verwandte Eltern deuten, ein deutlich höherer auf Fremd-DNA in der Probe.", "The ratio of heterozygous to homozygous depends on ancestry (about 1.3 to 2.2). A clearly lower value can point to related parents, a clearly higher one to foreign DNA in the sample."),
     ("method-text", "Kandidaten aus den Alignments, lokale De-Bruijn-Assemblierung der Haplotypen, Pair-HMM je Read und Haplotyp und diploide Genotypen nach dem Vorbild von GATK HaplotypeCaller. Zwei gelernte Modelle (Entscheidungsbäume, trainiert auf HG002) verwerfen Fehlrufe und prüfen den Genotyp.", "Candidates from the alignments, local de Bruijn assembly of the haplotypes, a pair-HMM for each read and haplotype and diploid genotypes, after the model of GATK HaplotypeCaller. Two learned models (decision trees trained on HG002) reject false calls and check the genotype."),
     ("method-paper", "Programm und Messungen: { $link }", "Program and measurements: { $link }"),
+    ("val-unseen", "{ $sample }, chr20, 30x, gegen GIAB v4.2.1: SNV { $snv } Fehler (GATK HaplotypeCaller { $snv_gatk }), Indel { $indel } Fehler (GATK { $indel_gatk }); Fehler = übersehene plus falsche Varianten. Ungesehene Probe: einmal mit fertigen Einstellungen gemessen.", "{ $sample }, chr20, 30x, against GIAB v4.2.1: SNV { $snv } errors (GATK HaplotypeCaller { $snv_gatk }), indel { $indel } errors (GATK { $indel_gatk }); errors = missed plus false variants. Unseen sample: measured once with fixed settings."),
     ("val", "{ $sample }, chr20, 35x, gegen GIAB v4.2.1: SNV { $snv } Fehler (GATK HaplotypeCaller { $snv_gatk }), Indel { $indel } Fehler (GATK { $indel_gatk }); Fehler = übersehene plus falsche Varianten. An dieser Probe wurden Einstellungen ausgewählt, sie ist nicht ungesehen.", "{ $sample }, chr20, 35x, against GIAB v4.2.1: SNV { $snv } errors (GATK HaplotypeCaller { $snv_gatk }), indel { $indel } errors (GATK { $indel_gatk }); errors = missed plus false variants. Settings were chosen on this sample, so it is not unseen."),
     ("limit-regions", "Die Prüfung gilt für die GIAB-Vergleichsregionen der Autosomen. In Zentromeren, segmentalen Duplikationen und langen Wiederholungen sind kurze Reads oft nicht eindeutig; dort sind die Rufe unsicherer.", "The validation holds for the GIAB benchmark regions of the autosomes. In centromeres, segmental duplications and long repeats short reads are often ambiguous; calls there are less certain."),
     ("limit-size", "Nur SNVs und kleine Indels (bis etwa 50 Basen, mit der Assemblierung einzelne längere). Große Deletionen, Duplikationen, Inversionen und Kopienzahlen stehen hier nicht.", "SNVs and small indels only (up to about 50 bases, a few longer ones from the assembly). Large deletions, duplications, inversions and copy numbers are not here."),
@@ -228,7 +236,7 @@ pub fn build(prefix: &str) -> Result<Value, String> {
     let all_ok = quality.iter().all(|q| q["ok"].as_bool() != Some(false));
     let validation: Vec<Value> = VALIDATION
         .iter()
-        .map(|v| json!({"id": v.sample, "text": tx("val", json!({"sample": v.sample, "snv": v.snv.0, "snv_gatk": v.snv.1, "indel": v.indel.0, "indel_gatk": v.indel.1})), "source": "validation/results/chr20_v421.tsv"}))
+        .map(|v| json!({"id": v.sample, "text": tx(if v.unseen { "val-unseen" } else { "val" }, json!({"sample": v.sample, "snv": v.snv.0, "snv_gatk": v.snv.1, "indel": v.indel.0, "indel_gatk": v.indel.1})), "source": "validation/results/chr20_v421.tsv"}))
         .collect();
     let mut limits: Vec<Value> = ["limit-regions", "limit-size", "limit-sexchr"].iter().map(|x| json!({"text": k(x), "sample": false})).collect();
     if low {

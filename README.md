@@ -9,16 +9,18 @@ Research use only.
 
 ### SNVs and small indels
 
-Errors (missed plus false variants) on chr20 at 35x against GIAB v4.2.1, counted with RTG vcfeval:
+Errors (missed plus false variants) on chr20 against GIAB v4.2.1, counted with RTG vcfeval:
 
 | Sample | SNV call-wgs | SNV GATK HC | Indel call-wgs | Indel GATK HC |
 |---|---|---|---|---|
+| HG001 | 563 | 1068 | 154 | 193 |
+| HG005 | 448 | 1050 | 127 | 149 |
 | HG003 | 426 | 1117 | 139 | 176 |
 | HG004 | 448 | 1192 | 179 | 239 |
 
-GATK HaplotypeCaller 4.6 ran with its defaults, without VQSR or other filters. Settings of call-wgs
-were chosen on these two samples and the learned models were trained on HG002, so none of the three
-is unseen. Files and commands: [validation](validation/README.md).
+GATK HaplotypeCaller 4.6 ran with its defaults, without VQSR or other filters. HG001 and HG005
+(30x) are unseen: measured once, after all settings were fixed. Settings of call-wgs were chosen on
+HG003 and HG004 (35x), and the learned models were trained on HG002. Files and commands: [validation](validation/README.md).
 
 A 30x genome takes about 20 minutes and 3 GB of memory on a MacBook with 10 cores (HG002).
 
