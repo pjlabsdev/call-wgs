@@ -38,6 +38,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("CALLWGS_DOWNSAMPLE", "200"),
     ("CALLWGS_DEPTH_MODEL", "1"),
     ("CALLWGS_SV_SURE", "0.95"),
+    ("CALLWGS_SV_SHARE_P", "0.005"),
     ("CALLWGS_CNV_SURE", "150"),
     ("CALLWGS_SHARE_P", "0.005"),
     ("CALLWGS_SHARE_REF_P", "0.001"),

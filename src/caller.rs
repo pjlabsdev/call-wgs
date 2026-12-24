@@ -126,7 +126,7 @@ pub fn set_high_depth(d: crate::reads::Depth) -> Option<f64> {
 static OTHER_LEN: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_OTHER_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
 
 /// probability of `a` or fewer of `n` reads when each allele gives half of them
-fn half_or_less(a: u32, n: u32) -> f64 {
+pub fn half_or_less(a: u32, n: u32) -> f64 {
     if n > 1000 {
         return if a as f64 >= n as f64 * 0.4 { 1.0 } else { 0.0 };
     }

@@ -1158,9 +1158,19 @@ fn context(v: &mut [Sv]) {
 /// 0.95 or more are false, 121 of 840 altogether. 0: no marks
 static SURE: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SV_SURE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
 
+/// CALLWGS_SV_SHARE_P=P: a heterozygous call is unsure as well when so few fragments carry the variant
+/// would come with this probability or less if each allele gave half of them. Reads from a copy
+/// elsewhere in the genome look like that, in the parents too. Whole genome of HG002, 30x: 9 of 23
+/// false calls without UNSURE, 178 of 3,040 real ones. 0: off
+static SHARE_P: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SV_SHARE_P").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+
 impl Sv {
+    /// far fewer fragments than half carry a heterozygous variant
+    fn few(&self, p: f64) -> bool {
+        self.gt == (0, 1) && self.alt < self.refc && crate::caller::half_or_less(self.alt, self.alt + self.refc) < p
+    }
     pub fn unsure(&self) -> bool {
-        *SURE > 0.0 && self.filter == "PASS" && (self.gt_prob.is_none_or(|g| self.prob.min(g) < *SURE) || match crate::caller::copies_at(&self.chrom, self.start) { 0 => true, 1 => self.gt != (1, 1), _ => false })
+        *SURE > 0.0 && self.filter == "PASS" && (self.gt_prob.is_none_or(|g| self.prob.min(g) < *SURE) || self.few(*SHARE_P) || match crate::caller::copies_at(&self.chrom, self.start) { 0 => true, 1 => self.gt != (1, 1), _ => false })
     }
 }
 
@@ -1565,6 +1575,12 @@ mod tests {
         assert_eq!(w.ratio(200_500, 600_500), Some(1.0));
         assert_eq!(w.ratio(700_000, 800_000), Some(1.5));
         assert_eq!((w.ratio(500_000, 550_000), w.ratio(5_000, 990_000), w.ratio(990_000, 1_200_000)), (None, None, None));
+    }
+
+    #[test]
+    fn few_fragments_for_a_heterozygous_call() {
+        let x = |gt, alt, refc| Sv { chrom: "chr1".into(), start: 1000, end: 1400, kind: Kind::Del, len: 400, ins: vec![], gt, gq: 50, qual: 60.0, alt, refc, feat: vec![], filter: "PASS", gt_prob: Some(0.99), prob: 0.97 }.few(0.005);
+        assert_eq!((x((0, 1), 7, 26), x((0, 1), 12, 26), x((0, 1), 26, 7), x((1, 1), 7, 26)), (true, false, false, false));
     }
 
     /// half of the places for the sure ones, however short, and the rest filled up
