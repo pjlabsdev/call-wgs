@@ -348,6 +348,8 @@ impl Reader {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Depth {
     pub auto: Option<f64>,
+    /// standard deviation between the places of the autosomes, from the middle half of them
+    pub spread: f64,
     pub x: Option<f64>,
     pub y: Option<f64>,
 }
@@ -410,7 +412,10 @@ pub fn sample_depth(path: &str, reference: &str, contigs: &[(String, u64)]) -> i
     };
     let (x, y) = (sex("X", 150_000_000)?, sex("Y", 25_000_000)?);
     let known = x.iter().any(|w| w.1 > 0.0);
-    Ok(Depth { auto: median(v), x: median(x).filter(|_| known), y: median(y).filter(|_| known) })
+    let mut d: Vec<f64> = v.iter().map(|x| x.1).collect();
+    d.sort_by(f64::total_cmp);
+    let spread = if d.is_empty() { 0.0 } else { (d[d.len() * 3 / 4] - d[d.len() / 4]) / 1.349 };
+    Ok(Depth { auto: median(v), spread, x: median(x).filter(|_| known), y: median(y).filter(|_| known) })
 }
 
 #[cfg(test)]

@@ -212,6 +212,9 @@ fn run_call(o: Opts) {
     let depth = reads::sample_depth(&o.bam, &o.reference, &contigs).unwrap_or_else(|e| fail("CW-E014", &e.to_string()));
     let low = caller::set_depth(depth.auto);
     copies(depth, build);
+    if let Some(limit) = caller::set_high_depth(depth) {
+        runlog::decision("call", "high depth", &format!("{limit:.0}"), "calls on more reads than this are unsure: there the reads of two copies of a sequence can lie on one place", json!({"depth": depth.auto, "spread": depth.spread, "limit": limit}));
+    }
     runlog::decision("call", "models", if low == 0.0 { "full depth" } else if low == 1.0 { "low depth" } else { "both" }, "depth of the sample at 200 places decides which learned models judge the calls", json!({"depth": depth.auto, "share_low": low}));
     let step = runlog::begin("call");
     let st = write_vcf(&o, &fa, &regions, build, &sample, total).unwrap_or_else(|e| {
