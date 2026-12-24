@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- First measurement on unseen samples, once, with fixed settings: chr20 of HG001 and HG005 (30x, GIAB v4.2.1), errors (missed plus false) call-wgs/GATK HaplotypeCaller 4.6: SNV 563/1068 and 448/1050, indel 154/193 and 127/149. Shown in the README and in the report.
 - `call-wgs sv`: variants that lie inside single reads are found (`CALLWGS_SV_SPAN`), a replaced stretch is written as a deletion and an insertion (`CALLWGS_SV_SPLIT`), models v2 (chr17 to chr20 as before, one feature more, genotype labels corrected). HG002, chr15, 16, 21, 22, real/false: 730/131 -> 738/121, right genotype 0.844 -> 0.862. Measured once on chr12, 13, 14, used for nothing before: 999/196, precision 0.833, right genotype 0.891 (Manta 710/131, 0.836, 0.851; Delly 359/124, 0.741, 0.944). The old state: both switches `0` with `CALLWGS_SV_MODEL=models/sv_real_v1.txt CALLWGS_SV_GT_MODEL=models/sv_gt_v1.txt`.
 - `call-wgs sv`: deletions above 50,000 bases, large duplications and inversions pass only when the fragments as a whole speak for them (probability at least `CALLWGS_SV_MIN`). A deletion of 663,194 bases with 11 fragments for and 65 against it passed with probability 0.
 - `call-wgs cnv`: a stretch of 1,000,000 bases or more without reads gets the filter `NoReads` instead of being a deletion (`CALLWGS_CNV_EMPTY`); PREFIX.json names the share of bins and the chromosomes without reads, and above 5 % the quality is not met. The report says next to the numbers that two of three duplications were not confirmed in HG002. Calls of HG002 unchanged.
