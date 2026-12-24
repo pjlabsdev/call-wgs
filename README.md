@@ -13,17 +13,25 @@ Errors (missed plus false variants) against GIAB v4.2.1, counted with RTG vcfeva
 
 | Sample | SNV call-wgs | SNV GATK HC | Indel call-wgs | Indel GATK HC |
 |---|---|---|---|---|
-| HG006 | 1951 | 2330 | 594 | 613 |
-| HG007 | 1320 | 1785 | 408 | 449 |
+| HG006 | 2271 | 3516 | 701 | 769 |
+| HG007 | 1841 | 2911 | 564 | 667 |
 | HG003 | 385 | 1117 | 135 | 176 |
 | HG004 | 398 | 1192 | 170 | 239 |
 
-HG006 and HG007 (30x, chr14) are unseen: neither the samples nor the chromosome served for training or
-settings, and they were measured once. The lead there is small. Most of their errors are missed SNVs, four of five
-missed by GATK as well, many at places with few reads. Settings of call-wgs were chosen on HG003 and HG004
-(35x, chr20), so these two look better than new data will. The learned models were trained on HG002
-(chr15 to chr22) and on chr20 of HG001 and HG005. GATK HaplotypeCaller 4.6 ran with its defaults,
-without VQSR or other filters. Files and commands: [validation](validation/README.md).
+HG006 and HG007 (30x, chr11) are unseen: the chromosome served for training or settings in no sample, and it was
+measured once. Most of the remaining errors are missed variants, many at places with few reads. Settings of call-wgs
+were chosen on HG003 and HG004 (35x, chr20), so these two look better than new data will. The learned models were
+trained on HG002 (chr15 to chr22) and on chr20 of HG001 and HG005; the rules for unsure calls were chosen on chr20
+and on chr14 of HG006 and HG007. GATK HaplotypeCaller 4.6 ran with its defaults, without VQSR or other filters.
+Files and commands: [validation](validation/README.md).
+
+Calls that are not certain carry the flag `UNSURE`, about 9 % of the SNVs and 27 % of the indels. Among the
+others, false ones on the unseen chromosome (HG006 and HG007 together):
+
+| Kind | False without `UNSURE` | False among all |
+|---|---|---|
+| SNV | 16 of 312716 | 796 of 327458 |
+| Indel | 28 of 37074 | 362 of 41096 |
 
 A 30x genome takes about 20 minutes and 3 GB of memory on a MacBook with 10 cores (HG002).
 
