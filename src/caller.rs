@@ -12,7 +12,7 @@
 //!    local in the haplotype): base qualities as error rates (below Q18 counted as Q6, capped at
 //!    MAPQ, as GATK), gap open from GATK's CONSERVATIVE PCR indel model (Q40, lower in repeats of the
 //!    read), gap continuation Q10; soft clips of 20 or more bases are uninformative.
-//! 4. An allele supported only by reads of one strand while reads of the other strand cover it
+//! 4. An indel (with CALLWGS_STRAND_ML=0 also an SNV) supported only by reads of one strand while reads of the other strand cover it
 //!    against it (Fisher > Q20) is an artifact (homopolymer phasing errors); its haplotypes go.
 //! 5. Overlapping alleles form a site; per site the read likelihoods are marginalised over the
 //!    haplotypes (best haplotype with the allele, without it), as GATK, and the diploid genotypes are
@@ -1428,7 +1428,7 @@ static GT_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::cfg
 
 static KEEP12: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_KEEP12").is_ok_and(|v| v == "1"));
 
-static STRAND_ML: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_STRAND_ML").is_ok_and(|v| v == "1"));
+static STRAND_ML: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_STRAND_ML").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
 // CALLWGS_PRIOR12=x: prior of a genotype with two different alternative alleles het(a)·x instead
 // of het(a)·het(b) (GATK style); in tandem repeats both alleles of a true 1/2 are usually seen,
@@ -1860,6 +1860,8 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
         // learned model instead (HG003 chr20: 47 of 276 missed SNVs had alt reads on one strand only).
         // Measured 4.12. (model retrained with the feature): HG003 +19 TP / +23 FP, HG004 +8 / +13,
         // no gain; off
+        // =2: only SNVs stay in. With the models v3 their errors fall in all samples (see CHANGELOG),
+        // those of the indels rise (HG003 chr20 135 -> 144)
         let mut art_score = vec![0f64; cl.len()];
         for i in 0..cl.len() {
             let (mut sf, mut sr, mut nf, mut nr) = (0u32, 0u32, 0u32, 0u32);
@@ -1878,7 +1880,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             if one_sided {
                 art_score[i] = -10.0 * fisher(nf, nr, sf, sr).max(1e-300).log10();
             }
-            if one_sided && -10.0 * fisher(nf, nr, sf, sr).max(1e-300).log10() > p.strand_fs && !*STRAND_ML {
+            if one_sided && -10.0 * fisher(nf, nr, sf, sr).max(1e-300).log10() > p.strand_fs && !(*STRAND_ML == 1 || *STRAND_ML == 2 && cl[i].r#ref.len() == cl[i].alt.len()) {
                 artifact[i] = true;
             }
         }

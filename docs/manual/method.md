@@ -11,7 +11,8 @@ After the model of GATK HaplotypeCaller, rewritten in Rust and extended:
    haplotypes, with longer k-mers where short ones run in circles.
 4. **Pair-HMM:** likelihood of every read given every haplotype, banded, eight haplotypes at a time;
    gap costs follow the length of the repeat.
-5. **Genotypes:** diploid genotypes per site from the haplotype likelihoods.
+5. **Genotypes:** diploid genotypes per site from the haplotype likelihoods. An indel that only reads of one
+   strand show, against many reads of the other, is left out; an SNV like that is left to the learned models.
 6. **Learned models:** two sets of decision trees, trained on HG002 (chr15 to chr22) and on chr20
    of HG001 and HG005, reject false calls (FILTER ML) and check the genotype.
 7. **Output:** calls are put in genome order across the borders of the work units, and a variant

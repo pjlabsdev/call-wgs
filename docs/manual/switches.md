@@ -20,6 +20,7 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_TRIM_DUP` | 1 | `0`: the window of an indel ends before a repeated copy of its sequence |
 | `CALLWGS_ASM_KMORE` | 1 | `0`: assembly with k up to 55 only |
 | `CALLWGS_CAND_AF` | 0.1 | smallest fraction of fragments for an SNV candidate |
+| `CALLWGS_STRAND_ML` | 2 | variants that only reads of one strand show, against many reads of the other: `0`: dropped without a record, `1`: judged by the learned models, `2`: only SNVs judged, indels dropped |
 | `CALLWGS_STRAND2_OFF` | 1 | `0`: strand filter also for the alleles of a 1/2 site |
 | `CALLWGS_HMM8` | 1 | `0`: one haplotype at a time (same result, slower) |
 | `CALLWGS_BAND` | 16 | half width of the pair-HMM band |
