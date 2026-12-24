@@ -1050,6 +1050,16 @@ fn judge(v: &mut Vec<Sv>, model: Option<&crate::gbdt::Model>, gt: Option<&crate:
     }
     let mut it = keep.iter();
     v.retain(|_| *it.next().unwrap());
+    // in the satellites of the centromeres every few hundred bases differ from the reference: more
+    // than a dozen calls within 50,000 bases are copies of the repeat, not single events
+    let crowd: usize = crate::cfg::var("CALLWGS_SV_CROWD").ok().and_then(|c| c.parse().ok()).unwrap_or(0);
+    let at: Vec<u64> = v.iter().filter(|x| x.filter == "PASS").map(|x| x.start).collect();
+    for x in v.iter_mut().filter(|x| crowd > 0 && model.is_some() && x.filter == "PASS") {
+        let n = at.partition_point(|p| *p <= x.start + 50_000) - at.partition_point(|p| p + 50_000 < x.start);
+        if n > crowd {
+            x.filter = "Crowded";
+        }
+    }
 }
 
 pub struct Opts<'a> {
@@ -1181,6 +1191,13 @@ pub fn run(o: &Opts, fa: &Fasta) -> io::Result<(Vec<Sv>, Seen)> {
     Ok((all, Seen { library: lib, reads: n[0], breakpoints: n[1], candidates: n[2], min, bases: n[3], covered: n[4] }))
 }
 
+/// filter, reason (run log)
+pub const FILTERS: [(&str, &str); 4] = [
+    ("LowQual", "the learned model gives them less than the threshold, or too few fragments"),
+    ("OneSide", "only one of the two breakpoints of an inversion was found"),
+    ("Depth", "large deletion or duplication without the read depth that belongs to it"),
+    ("Crowded", "in a stretch with very many calls, as in the satellites of the centromeres"),
+];
 pub const SCHEMA: &str = "genome.sv.v1";
 /// lower bounds of the length classes
 const SIZES: [usize; 7] = [50, 100, 300, 1000, 5000, 20_000, 100_000];
@@ -1238,6 +1255,7 @@ pub fn write_vcf(f: &mut dyn io::Write, sample: &str, contigs: &[(String, u64)],
         "##ALT=<ID=DEL,Description=\"Deletion of more than 100000 bases\">",
         "##FILTER=<ID=LowQual,Description=\"Probability of being real below the threshold of the learned model\">",
         "##FILTER=<ID=OneSide,Description=\"Only one of the two breakpoints of an inversion was found\">",
+        "##FILTER=<ID=Crowded,Description=\"In a stretch with very many calls, as in the satellites of the centromeres\">",
         "##FILTER=<ID=Depth,Description=\"Large deletion or duplication without the read depth that belongs to it\">",
         "##INFO=<ID=SVTYPE,Number=1,Type=String,Description=\"Type of structural variant\">",
         "##INFO=<ID=SVLEN,Number=1,Type=Integer,Description=\"Length difference of ALT and REF\">",

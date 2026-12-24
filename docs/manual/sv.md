@@ -25,6 +25,9 @@ sets, so nothing is learned for them. They pass by fixed rules: both breakpoints
 found (else `OneSide`), read depth that fits the kind (else `Depth`), at least 5 fragments and
 clear mapping (else `LowQual`).
 
+More than 12 calls within 50,000 bases on either side get the FILTER `Crowded`: in the satellites of
+the centromeres every few hundred bases differ from the reference.
+
 ## The VCF
 
 Deletions, insertions and short duplications are written with their sequence; others as `<DUP>` or

@@ -261,7 +261,12 @@ fn run_sv(o: Opts) {
     let n = sv::counts(&v, &regions);
     step.end(json!({"bases": total, "reads": st.reads, "breakpoints": st.breakpoints, "candidates": st.candidates, "records": n["records"], "pass": n["pass"], "filtered": n["filtered"]}));
     runlog::decision("sv", "library", &format!("fragments of {:.0} bases", st.library.median), "median and spread of the proper pairs", json!({"median": st.library.median, "sd": (st.library.sd * 10.0).round() / 10.0}));
-    runlog::decision("sv", "filter LowQual", "rejected", "the learned model gives them less than the threshold; they stay in the VCF with this FILTER", json!({"records": n["filtered"], "threshold": st.min}));
+    for (f, why) in sv::FILTERS {
+        let k = v.iter().filter(|x| x.filter == f).count();
+        if k > 0 {
+            runlog::decision("sv", &format!("filter {f}"), "rejected", why, json!({"records": k, "threshold": st.min}));
+        }
+    }
     let contigs: Vec<(String, u64)> = fa.order.iter().map(|c| (c.clone(), fa.index[c].len)).collect();
     let mut text = vec![];
     sv::write_vcf(&mut text, &sample, &contigs, &o.reference, &v, &fa).unwrap_or_else(|e| fail("CW-E020", &e.to_string()));
