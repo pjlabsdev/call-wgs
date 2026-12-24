@@ -25,8 +25,9 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_BAND` | 16 | half width of the pair-HMM band |
 | `CALLWGS_MAX_DEPTH` | 100 | most reads used per cluster |
 | `CALLWGS_DOWNSAMPLE` | 200 | a chunk with more than twice this mean depth (chrM) is called from a random part of its pairs, about this depth |
-| `CALLWGS_MODEL` | 2 | learned model that rejects false calls; `0`: none |
-| `CALLWGS_GT_MODEL` | 2 | learned model that checks the genotype; `0`: none |
+| `CALLWGS_MIN_MAPQ` | 5 | smallest mapping quality of a read; before the models 3 it was 20 |
+| `CALLWGS_MODEL` | 3 | learned model that rejects false calls; `2`: the one before, `0`: none |
+| `CALLWGS_GT_MODEL` | 3 | learned model that checks the genotype; `2`: the one before, `0`: none |
 | `CALLWGS_KEEP12` | 1 | `0`: the capped choice of the genotype may fold two different alleles into one, also where the full evidence favours two |
 | `CALLWGS_SW_BAND` | 32 | band of the haplotype alignment; falls back to the full matrix at its edge (same result) |
 | `CALLWGS_GCIO_BAM` | 1 | `0`: read BAM with noodles instead of gc-io (same result, slower) |

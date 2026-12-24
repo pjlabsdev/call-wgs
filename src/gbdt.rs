@@ -102,6 +102,16 @@ impl Model {
     }
 }
 
+/// one model whose margin is the mean of the margins of the given ones
+pub fn mean(models: &[Model]) -> Model {
+    let n = models.len() as f32;
+    let mut out = Model { base: models.iter().map(|m| m.base).sum::<f32>() / n, trees: vec![] };
+    for t in models.iter().flat_map(|m| &m.trees) {
+        out.trees.push(t.iter().map(|x| Node { value: x.value / n, ..*x }).collect());
+    }
+    out
+}
+
 /// quantile bin edges per feature (at most `bins - 1` thresholds)
 fn bin_edges(x: &[Vec<f32>], nf: usize, bins: usize) -> Vec<Vec<f32>> {
     (0..nf)
@@ -226,5 +236,17 @@ mod tests {
         assert!(m.prob(&[50.0, 0.0]) < 0.1);
         let back = Model::from_text(&m.to_text()).unwrap();
         assert_eq!(back.margin(&[350.0, 1.0]), m.margin(&[350.0, 1.0]));
+    }
+
+    #[test]
+    fn mean_of_models_has_the_mean_margin() {
+        let x: Vec<Vec<f32>> = (0..400).map(|i| vec![i as f32]).collect();
+        let fit = |c: usize| train(&x, &(0..400).map(|i| (i >= c) as u8 as f32).collect::<Vec<_>>(), &vec![1.0; 400], &Settings { trees: 20, ..DEFAULT });
+        let (a, b) = (fit(100), fit(300));
+        let m = mean(&[a.clone(), b.clone()]);
+        assert_eq!(m.trees.len(), 40);
+        for v in [50.0, 200.0, 350.0] {
+            assert!((m.margin(&[v]) - (a.margin(&[v]) + b.margin(&[v])) / 2.0).abs() < 1e-4);
+        }
     }
 }

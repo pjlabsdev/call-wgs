@@ -1,7 +1,7 @@
 //! Small-variant caller for the BRCA1/BRCA2 regions (SNVs and indels), built like the core of GATK
 //! HaplotypeCaller without de-novo assembly. Research use only.
 //!
-//! 1. Reads: MAPQ >= 20; secondary, duplicate and QC-fail records skipped. Clipped as GATK and 1.1:
+//! 1. Reads: MAPQ >= 5 (CALLWGS_MIN_MAPQ); secondary, duplicate and QC-fail records skipped. Clipped as GATK and 1.1:
 //!    bases past the fragment end (adapter), low-quality ends (< Q10), poly-G read-through tails.
 //!    Where two mates of a fragment overlap and disagree, both bases get quality 0.
 //! 2. Candidates from the alignments: mismatches with base quality >= 10, insertions and deletions
@@ -74,11 +74,62 @@ pub const DEFAULT: Params =
     Params { min_mapq: 20, min_base_q: 10, min_support: 2, call_qual: 30.0, het_snv: 1e-3, het_indel: 1.25e-4, flank: 150,
              low_base_q: 18, long_clip: 20, assemble: true, max_haplotypes: 64, strand_support_min: 4, strand_other_min: 8, strand_fs: 20.0, strand_fs_two_alleles: 13.0, stutter_tract: 10, stutter_cap: 2.0, window_margin: 300 };
 
+/// What the reads of one side (reference or alternative) look like, as features of the call model:
+/// sums of mapping quality, further mismatches (Q20+, not the called variant), base quality at the
+/// variant, distance to the nearer read end, proper pair, clipped 10+ bases
+#[derive(Default)]
+struct ReadGroup {
+    n: u32,
+    sum: [f32; 6],
+}
+
+impl ReadGroup {
+    fn mean(&self, i: usize) -> f32 {
+        if self.n == 0 { -1.0 } else { self.sum[i] / self.n as f32 }
+    }
+    fn add(&mut self, r: &Read, rf: &[u8], off: u64, own: &[u64]) {
+        let (mut q, mut p, mut mism) = (0usize, r.start, 0);
+        let mut at: Option<usize> = None;
+        for &(op, n) in &r.cigar {
+            let n = n as usize;
+            match op {
+                Op::Match => {
+                    if let Some(&o) = own.first() {
+                        if at.is_none() && o >= p && o < p + n as u64 {
+                            at = Some(q + (o - p) as usize);
+                        }
+                    }
+                    for i in 0..n {
+                        let x = p + i as u64;
+                        if x < off || (x - off) as usize >= rf.len() || r.qual[q + i] < 20 {
+                            continue;
+                        }
+                        let (a, b) = (r.seq[q + i].to_ascii_uppercase(), rf[(x - off) as usize].to_ascii_uppercase());
+                        mism += (a != b && a != b'N' && b != b'N' && !own.contains(&x)) as u32;
+                    }
+                    q += n;
+                    p += n as u64;
+                }
+                Op::Ins | Op::SoftClip => q += n,
+                Op::Del | Op::Skip => p += n as u64,
+                _ => {}
+            }
+        }
+        let clip = |c: Option<&(Op, u32)>| c.is_some_and(|c| c.0 == Op::SoftClip && c.1 >= 10);
+        let end = at.map_or(0, |a| a.min(r.seq.len() - 1 - a));
+        let v = [r.mapq as f32, mism as f32, at.map_or(0.0, |a| r.qual[a] as f32), end as f32, (r.flags & 2 != 0) as u8 as f32, (clip(r.cigar.first()) || clip(r.cigar.last())) as u8 as f32];
+        self.n += 1;
+        for (s, x) in self.sum.iter_mut().zip(v) {
+            *s += x;
+        }
+    }
+}
+
 fn usable(r: &Read, p: &Params) -> bool {
     // CALLWGS_SUPP=0: supplementary pieces of split reads are left out; the aligner splits a read at
     // an insertion or a breakpoint, so the piece starts at the event and argues for the reference
     let mask = if *NO_SUPP { 0xF04 } else { 0x704 };
-    r.flags & mask == 0 && r.mapq >= p.min_mapq && !r.seq.is_empty() && !r.cigar.is_empty()
+    r.flags & mask == 0 && r.mapq >= MIN_MAPQ.unwrap_or(p.min_mapq) && !r.seq.is_empty() && !r.cigar.is_empty()
 }
 
 /// left-normalise an indel (VCF style, with anchor base) against the reference `rf` (0-based at `off`)
@@ -332,6 +383,10 @@ fn clip_read(r: &mut Read) {
 /// GATK-style handling of overlapping mates: where both mates of a fragment cover a reference
 /// position and their bases disagree, the base quality of both is set to 0 (uninformative).
 static NO_SUPP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SUPP").is_ok_and(|v| v == "0"));
+/// CALLWGS_MIN_MAPQ=N: reads from mapping quality N instead of 20. MQ_CAP bounds what an unclear read
+/// can argue, and the models v3 see how many there are; with the models v2, 5 instead of 20 missed
+/// more SNVs (HG003 chr20 FN 341->380, FP 100->75)
+static MIN_MAPQ: std::sync::LazyLock<Option<u8>> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_MIN_MAPQ").ok().and_then(|v| v.parse().ok()));
 static FAST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_FAST").is_ok_and(|v| v == "1"));
 
 /// Reference position of query base `qa` when the bases qa..qb are aligned without gaps or clips.
@@ -1194,13 +1249,16 @@ static MIN_QUAL: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::c
 /// CALLWGS_MODEL_THR (0.4: fewest errors on HG003 and HG004, 4.12.)
 static MODEL: std::sync::LazyLock<Option<crate::gbdt::Model>> = std::sync::LazyLock::new(|| {
     // CALLWGS_MODEL=2: trained on HG002 chr17-22 (484k sites, 28 features), threshold 0.5
+    // CALLWGS_MODEL=3: 39 features; mean of two models, one from HG002 chr17-22, one from HG002
+    // chr15-22 with chr20 of HG001 and HG005 (the mean was better than either on HG003 and HG004)
     match crate::cfg::var("CALLWGS_MODEL").as_deref() {
         Ok("1") => Some(crate::gbdt::Model::from_text(include_str!("../models/real_v1.txt")).expect("models/real_v1.txt")),
         Ok("2") => Some(crate::gbdt::Model::from_text(include_str!("../models/real_v2.txt")).expect("models/real_v2.txt")),
+        Ok("3") => Some(crate::gbdt::Model::from_text(include_str!("../models/real_v3.txt")).expect("models/real_v3.txt")),
         _ => None,
     }
 });
-static MODEL_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_MODEL_THR").ok().and_then(|v| v.parse().ok()).unwrap_or(if crate::cfg::var("CALLWGS_MODEL").as_deref() == Ok("2") { 0.5 } else { 0.4 }));
+static MODEL_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_MODEL_THR").ok().and_then(|v| v.parse().ok()).unwrap_or(if crate::cfg::var("CALLWGS_MODEL").as_deref() != Ok("1") { 0.5 } else { 0.4 }));
 /// CALLWGS_GT_MODEL=1: a second model (same features, trained on the real HG002 sites, label
 /// "genotype right" from plain vcfeval) flips 0/1 and 1/1 of biallelic calls it doubts
 /// (probability below CALLWGS_GT_THR, 0.5)
@@ -1208,6 +1266,7 @@ static GT_MODEL: std::sync::LazyLock<Option<crate::gbdt::Model>> = std::sync::La
     match crate::cfg::var("CALLWGS_GT_MODEL").as_deref() {
         Ok("1") => Some(crate::gbdt::Model::from_text(include_str!("../models/gt_v1.txt")).expect("models/gt_v1.txt")),
         Ok("2") => Some(crate::gbdt::Model::from_text(include_str!("../models/gt_v2.txt")).expect("models/gt_v2.txt")),
+        Ok("3") => Some(crate::gbdt::Model::from_text(include_str!("../models/gt_v3.txt")).expect("models/gt_v3.txt")),
         _ => None,
     }
 });
@@ -1560,6 +1619,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
         // CALLWGS_MAX_DEPTH=N: a cluster under more than N reads (collapsed repeats, satellites) is
         // genotyped from N evenly spaced reads; the pair-HMM cost there grew with depth squared
         // (reads x haplotypes from those reads)
+        let depth_all = rds.len();
         if *MAX_DEPTH > 0 && rds.len() > *MAX_DEPTH {
             let n = rds.len();
             rds = (0..*MAX_DEPTH).map(|k| rds[k * n / *MAX_DEPTH]).collect();
@@ -1951,6 +2011,8 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             opts.sort();
             opts.dedup();
             let (mut adr, mut ada, mut rf_, mut rr_, mut af_, mut ar_) = (0u32, 0u32, 0u32, 0u32, 0u32, 0u32);
+            let own: Vec<u64> = sigs[by - 1].iter().map(|&e| cl[e].pos).collect();
+            let mut group = [ReadGroup::default(), ReadGroup::default()]; // reference, alternative
             for (r, v) in rds.iter().zip(&la) {
                 let mut o: Vec<(f64, usize)> = opts.iter().map(|&x| (v[x], x)).collect();
                 o.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
@@ -1958,6 +2020,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     continue;
                 }
                 let rev = r.flags & 0x10 != 0;
+                group[(o[0].1 != 0) as usize].add(r, rf, off, &own);
                 if o[0].1 == 0 {
                     adr += 1;
                     if rev { rr_ += 1 } else { rf_ += 1 }
@@ -2005,6 +2068,10 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     af_ as f32 / ada.max(1) as f32, clipped, (ce1 - cs1) as f32, k as f32,
                     (rds.len() as u32 - adr - ada) as f32,
                     site.iter().map(|&a| art_score[a]).fold(0.0, f64::max).min(1000.0) as f32,
+                    // from model v5 on
+                    group[1].mean(0), group[0].mean(0), group[1].mean(1), group[0].mean(1), group[1].mean(2), group[1].mean(3),
+                    group[1].mean(4), group[1].mean(5), group[0].mean(5), depth_all as f32,
+                    rds.iter().filter(|r| r.mapq < 20).count() as f32 / nmq,
                 ]
             } else {
                 vec![]

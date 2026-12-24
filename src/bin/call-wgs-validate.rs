@@ -14,6 +14,8 @@
 //!       label "allele real" (in the vcfeval --squash-ploidy true positives), label "GT right"
 //!       (in the plain vcfeval true positives), then the features
 //!   call-wgs-validate train --table A.tsv[,B.tsv] --target real|gt --out MODEL.txt
+//!   call-wgs-validate merge --models A.txt,B.txt --out MODEL.txt
+//!       one model whose log-odds are the mean of those of the given ones
 //!   call-wgs-validate score --table A.tsv --model MODEL.txt --target real|gt
 
 #[path = "../gbdt.rs"]
@@ -240,6 +242,14 @@ fn target(rows: &[Row], t: &str) -> (Vec<Vec<f32>>, Vec<f32>) {
     }
 }
 
+fn merge(args: &[String]) -> io::Result<()> {
+    let mut models = vec![];
+    for p in need(args, "--models")?.split(',') {
+        models.push(gbdt::Model::from_text(&std::fs::read_to_string(p)?).map_err(|e| io::Error::other(format!("{p}: {e}")))?);
+    }
+    std::fs::write(need(args, "--out")?, gbdt::mean(&models).to_text())
+}
+
 fn train(args: &[String]) -> io::Result<()> {
     let rows = table(&need(args, "--table")?)?;
     let t = need(args, "--target")?;
@@ -303,9 +313,10 @@ fn main() {
         Some("cnv-count") => cnv_count(&args),
         Some("label") => label(&args),
         Some("train") => train(&args),
+        Some("merge") => merge(&args),
         Some("score") => score(&args),
         _ => {
-            eprintln!("call-wgs-validate count|sv-count|cnv-count|label|train|score (docs/manual/validate.md)");
+            eprintln!("call-wgs-validate count|sv-count|cnv-count|label|train|merge|score (docs/manual/validate.md)");
             std::process::exit(2);
         }
     };
