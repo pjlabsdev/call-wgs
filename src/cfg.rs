@@ -40,6 +40,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("CALLWGS_CNV_SWITCH", "20"),
     ("CALLWGS_CNV_MIN_LEN", "2000"),
     ("CALLWGS_CNV_UNCLEAR", "0.05"),
+    ("CALLWGS_CNV_REPEAT_QUAL", "600"),
+    ("CALLWGS_CNV_JOIN", "1"),
 ];
 
 /// value of a switch: the environment first, then the measured default

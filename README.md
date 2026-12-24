@@ -30,9 +30,10 @@ compared with truvari (sequence similarity of 70 % or more):
 | Program | Real ones found | False | Missed |
 |---|---|---|---|
 | call-wgs | 730 | 131 | 2140 |
-| Manta 1.6 | 465 | 117 | 2405 |
+| Manta 1.6 | 524 | 119 | 2346 |
 | Delly 2.8 | 239 | 103 | 2631 |
 
+All three had the same reads: those of the chromosome and their mates on other chromosomes.
 Most of the truth lies in tandem repeats or is longer than a read, where short reads show little. The
 models were trained on other chromosomes of the same sample; an unseen sample is not measured yet.
 
@@ -45,13 +46,14 @@ when call and truth each cover half of the other:
 |---|---|---|---|---|
 | call-wgs | deletion | 16 | 1 | 16 |
 | CNVkit 0.9.14 | deletion | 5 | 11 | 27 |
-| call-wgs | duplication | 1 | 6 | 19 |
+| call-wgs | duplication | 6 | 13 | 14 |
 | CNVkit 0.9.14 | duplication | 5 | 11 | 15 |
 
-On these eight chromosomes call-wgs took 27 s and CNVkit 148 s with 4 threads. CNVkit finds more of
-the duplications. In the whole genome call-wgs found 119 of 221 deletions with 7 false ones, and 5 of
-48 duplications with 18 false ones. The settings were chosen on chr1 to chr3 of the same sample; an
-unseen sample is not measured yet.
+On these eight chromosomes call-wgs took 27 s and CNVkit 148 s with 4 threads. For
+duplications the two are about equal, and both weak. In the whole genome call-wgs found 119 of 221
+deletions with 7 false ones, and 14 of 48 duplications with 31 false ones. The settings were chosen on
+chr1 to chr3 of the same sample, those for duplications on the whole genome; an unseen sample is not
+measured yet.
 
 ## Use
 
