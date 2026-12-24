@@ -1,6 +1,6 @@
 //! call-wgs-validate: measurement and model training for call-wgs.
 //!
-//!   call-wgs-validate count --ga4gh output.vcf.gz --tool NAME --sample NAME
+//!   call-wgs-validate count --ga4gh output.vcf.gz --bed BED --tool NAME --sample NAME
 //!       true positives, false negatives and false positives by type from the ga4gh output of rtg
 //!       vcfeval, as TSV lines: tool, sample, type, TP, FN, FP, recall, precision, F1
 //!   call-wgs-validate sv-count --tool NAME --group NAME --bench DIR[,DIR]
@@ -51,6 +51,29 @@ fn keys(path: &str) -> io::Result<HashSet<(String, String, String, String)>> {
     Ok(records(path)?.into_iter().map(|f| (f[0].clone(), f[1].clone(), f[3].clone(), f[4].clone())).collect())
 }
 
+/// regions by contig, sorted (they do not overlap in a benchmark BED)
+type Regions = HashMap<String, Vec<(u64, u64)>>;
+
+fn regions(path: &str) -> io::Result<Regions> {
+    let mut m = Regions::new();
+    for l in std::fs::read_to_string(path)?.lines() {
+        let f: Vec<&str> = l.split('\t').collect();
+        if let (Some(c), Some(Ok(a)), Some(Ok(b))) = (f.first(), f.get(1).map(|x| x.parse()), f.get(2).map(|x| x.trim().parse())) {
+            m.entry(c.to_string()).or_default().push((a, b));
+        }
+    }
+    m.values_mut().for_each(|v| v.sort());
+    Ok(m)
+}
+
+/// does contig:start-end (0-based, half-open) touch a region?
+fn touches(bed: &Regions, contig: &str, start: u64, end: u64) -> bool {
+    bed.get(contig).is_some_and(|v| {
+        let i = v.partition_point(|r| r.1 <= start);
+        v.get(i).is_some_and(|r| r.0 < end)
+    })
+}
+
 #[derive(Default, Clone, Copy)]
 struct Count {
     tp: u64,
@@ -61,9 +84,16 @@ struct Count {
 
 /// [SNV, INDEL] of a ga4gh VCF: column 10 is the truth, 11 the calls; recall counts truth records,
 /// precision call records. A record is an SNV when every allele of its genotype has one base.
-fn count_ga4gh(recs: &[Vec<String>]) -> [Count; 2] {
+/// Only records that touch a region of `bed` count: vcfeval also marks calls outside of its
+/// evaluation regions as false when the truth has a record there (not a confident one) with another
+/// genotype. In HG003 chr20 these were 52 of 139 false ones.
+fn count_ga4gh(recs: &[Vec<String>], bed: &Regions) -> [Count; 2] {
     let mut c = [Count::default(); 2];
     for f in recs {
+        let p: u64 = f[1].parse().unwrap_or(0);
+        if !touches(bed, &f[0], p.saturating_sub(1), p.saturating_sub(1) + f[3].len() as u64) {
+            continue;
+        }
         let key: Vec<&str> = f[8].split(':').collect();
         for (col, truth) in [(9, true), (10, false)] {
             let v: Vec<&str> = f[col].split(':').collect();
@@ -86,7 +116,8 @@ fn count_ga4gh(recs: &[Vec<String>]) -> [Count; 2] {
 
 fn count(args: &[String]) -> io::Result<()> {
     let (tool, sample) = (need(args, "--tool")?, need(args, "--sample")?);
-    for (t, k) in ["SNV", "INDEL"].iter().zip(count_ga4gh(&records(&need(args, "--ga4gh")?)?)) {
+    let bed = regions(&need(args, "--bed")?)?;
+    for (t, k) in ["SNV", "INDEL"].iter().zip(count_ga4gh(&records(&need(args, "--ga4gh")?)?, &bed)) {
         let r = k.tp as f64 / (k.tp + k.fn_).max(1) as f64;
         let p = k.qtp as f64 / (k.qtp + k.fp).max(1) as f64;
         println!("{tool}\t{sample}\t{t}\t{}\t{}\t{}\t{r:.4}\t{p:.4}\t{:.4}", k.tp, k.fn_, k.fp, 2.0 * r * p / (r + p).max(1e-9));
@@ -333,8 +364,13 @@ mod tests {
     #[test]
     fn counts_by_type_and_side() {
         let r = |rf: &str, alt: &str, t: &str, q: &str| format!("chr1\t1\t.\t{rf}\t{alt}\t.\t.\t.\tGT:BD\t{t}\t{q}").split('\t').map(str::to_string).collect::<Vec<_>>();
-        let c = count_ga4gh(&[r("A", "G", "0/1:TP", "0/1:TP"), r("A", "C", ".:.", "0/1:FP"), r("AT", "A", "1/1:FN", ".:."), r("A", "C,AT", ".:.", "1/2:FP")]);
+        let recs = [r("A", "G", "0/1:TP", "0/1:TP"), r("A", "C", ".:.", "0/1:FP"), r("AT", "A", "1/1:FN", ".:."), r("A", "C,AT", ".:.", "1/2:FP")];
+        let bed = |a, b| Regions::from([("chr1".to_string(), vec![(a, b)])]);
+        let c = count_ga4gh(&recs, &bed(0, 9));
         assert_eq!((c[0].tp, c[0].fn_, c[0].qtp, c[0].fp), (1, 0, 1, 1));
         assert_eq!((c[1].tp, c[1].fn_, c[1].qtp, c[1].fp), (0, 1, 0, 1));
+        // the region starts one base behind POS: only the deletion with two bases of REF touches it
+        let c = count_ga4gh(&recs, &bed(1, 9));
+        assert_eq!((c[0].tp, c[0].qtp, c[0].fp, c[1].fn_, c[1].fp), (0, 0, 0, 1, 0));
     }
 }

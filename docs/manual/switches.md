@@ -16,6 +16,7 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_PER_START` | 50 | most reads that begin at the same base |
 | `CALLWGS_SPLIT_12` | 1 | `0`: two alleles whose events sit at different positions stay one record instead of one record per event (as GATK writes them) |
 | `CALLWGS_SPLIT_PARTS` | 1 | `0`: events apart from each other stay in one long record when two alleles share one of them |
+| `CALLWGS_SAME_SEQ` | 1 | of haplotypes with the same sequence only the one with the simplest events is compared with the reads; `0`: all of them, so that two spellings of one variant can cancel each other |
 | `CALLWGS_HP_STUTTER` | 1 | `0`: in homopolymers from 14 bases one read may argue without the limit of the measured slippage rate |
 | `CALLWGS_TRACT_JOIN` | 1 | `0`: an indel does not pull the candidates of its repeat into its cluster |
 | `CALLWGS_TRIM_DUP` | 1 | `0`: the window of an indel ends before a repeated copy of its sequence |

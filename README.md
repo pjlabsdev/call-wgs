@@ -13,10 +13,10 @@ Errors (missed plus false variants) against GIAB v4.2.1, counted with RTG vcfeva
 
 | Sample | SNV call-wgs | SNV GATK HC | Indel call-wgs | Indel GATK HC |
 |---|---|---|---|---|
-| HG006 | 2271 | 3516 | 701 | 769 |
-| HG007 | 1841 | 2911 | 564 | 667 |
-| HG003 | 369 | 1117 | 135 | 176 |
-| HG004 | 376 | 1192 | 170 | 239 |
+| HG006 | 2239 | 3466 | 658 | 728 |
+| HG007 | 1814 | 2869 | 504 | 613 |
+| HG003 | 355 | 1109 | 79 | 135 |
+| HG004 | 369 | 1183 | 120 | 199 |
 
 HG006 and HG007 (30x, chr11) are unseen: the chromosome served for training or settings in no sample, and it was
 measured once. Most of the remaining errors are missed variants, many at places with few reads. Settings of call-wgs
@@ -30,8 +30,8 @@ others, false ones on the unseen chromosome (HG006 and HG007 together):
 
 | Kind | False without `UNSURE` | False among all |
 |---|---|---|
-| SNV | 16 of 312716 | 796 of 327458 |
-| Indel | 28 of 37074 | 362 of 41096 |
+| SNV | 15 of 312715 | 737 of 327399 |
+| Indel | 21 of 37067 | 259 of 40993 |
 
 A 30x genome takes about 20 minutes and 3 GB of memory on a MacBook with 10 cores (HG002).
 
