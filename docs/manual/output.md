@@ -1,0 +1,26 @@
+# Output
+
+## PREFIX.vcf.gz
+
+VCF 4.2, one sample, sorted, with Tabix index. FILTER is `PASS`, or the reasons a record was
+rejected: `ML` (learned model), `QD` (quality per read with the variant below 2), `FS` (strand
+bias). INFO: `FS`, `SOR`. FORMAT: `GT:AD:DP:GQ`. All chromosomes are called as diploid, also X, Y
+and M.
+
+## PREFIX.json
+
+Schema `genome.call.v1`. Variants count when FILTER is PASS.
+
+| Field | Meaning |
+|---|---|
+| `schema`, `tool`, `version`, `commit` | the program |
+| `sample`, `input`, `reference` (`name`, `build`), `regions`, `vcf` | what was called; `regions` is `"all chromosomes"` or a list. `build`: GRCh38, GRCh37, T2T-CHM13v2.0 or unknown, by the length of chromosome 1 |
+| `records`, `pass`, `filtered`, `filters` | records written, passed, rejected, and rejected by filter name |
+| `snv`, `indel`, `insertion`, `deletion`, `other` | `n`, `het`, `hom`. `indel` holds every site with a length change; `other` the sites with two alleles of different kind and substitutions of several bases. `snv` + `insertion` + `deletion` + `other` = `pass` |
+| `multiallelic` | sites with two different variants |
+| `ts`, `tv`, `ts_tv`, `het_hom`, `indel_het_hom` | transitions, transversions, ratios (null without a denominator) |
+| `depth` | mean depth of the autosomes, without duplicates, mapping quality 30 or more |
+| `sex` | `call`: `XX`, `XY`, `unclear`, or `not_determined` when less than 5 Mb of autosomes, X or Y were called; `x_ratio`, `y_ratio`: depth against the autosomes outside the pseudoautosomal regions |
+| `contigs` | per chromosome: `bases`, `callable` (not N), `depth`, `reads`, `snv`, `indel`, `het`, `hom` |
+| `indel_lengths` | pairs of length (negative: deletion) and number; ±50 holds the longer ones too |
+| `het_snv_allele_fraction`, `genotype_quality` | histograms: `bin` and `counts` |

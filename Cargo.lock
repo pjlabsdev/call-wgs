@@ -102,9 +102,11 @@ dependencies = [
 name = "call-wgs"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "gc-io",
  "noodles",
  "rayon",
+ "serde_json",
 ]
 
 [[package]]
@@ -236,15 +238,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "foldhash"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
+
+[[package]]
 name = "gc-io"
-version = "0.1.0"
-source = "git+https://github.com/pjlabsdev/gc-io?rev=8047c05cb67cea13f1e648be9e3762db337431c5#8047c05cb67cea13f1e648be9e3762db337431c5"
+version = "1.0.0"
+source = "git+https://github.com/pjlabsdev/gc-io?rev=98aa49532e95bd1c9cff7c6a7a3fef43b7a6b2b1#98aa49532e95bd1c9cff7c6a7a3fef43b7a6b2b1"
 dependencies = [
  "bzip2-rs",
  "crc32fast",
  "flate2",
  "lzma-rs",
  "memchr",
+ "serde_json",
 ]
 
 [[package]]
@@ -271,6 +280,12 @@ dependencies = [
  "equivalent",
  "hashbrown",
 ]
+
+[[package]]
+name = "itoa"
+version = "1.0.19"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "lexical-core"
@@ -408,6 +423,7 @@ dependencies = [
  "noodles-csi",
  "noodles-fasta",
  "noodles-sam",
+ "noodles-tabix",
 ]
 
 [[package]]
@@ -508,6 +524,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "noodles-tabix"
+version = "0.68.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c69ae6443a067aff18ed8ecb2b614bbc7e72cb2c39d639c19cee3850555a5314"
+dependencies = [
+ "bstr",
+ "indexmap",
+ "noodles-bgzf",
+ "noodles-core",
+ "noodles-csi",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -588,6 +617,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "serde_json"
+version = "1.0.157"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
+dependencies = [
+ "foldhash",
+ "indexmap",
+ "itoa",
+ "memchr",
+ "serde",
+ "serde_core",
+ "zmij",
 ]
 
 [[package]]
@@ -686,3 +730,9 @@ name = "zlib-rs"
 version = "0.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
+
+[[package]]
+name = "zmij"
+version = "1.0.23"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"

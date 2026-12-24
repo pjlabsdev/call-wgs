@@ -1,0 +1,43 @@
+# Switches
+
+Every step of the method is an environment variable. The defaults are the measured state; the numbers
+behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of them.
+
+| Variable | Default | Effect |
+|---|---|---|
+| `CALLWGS_TRIM` | 40 | reads are scored only over the cluster plus this many bases (more in tandem repeats) |
+| `CALLWGS_MATE_CAP` | 22 | highest base quality of each of two overlapping mates that agree |
+| `CALLWGS_GT_CAP` | 1.5 | at an SNV, one read argues at most this much (log10) against an allele when the genotype is chosen |
+| `CALLWGS_SUPP` | 0 | `1`: also use the supplementary pieces of split reads |
+| `CALLWGS_FAST` | 1 | `0`: reads with substitutions only and outside repeats also go through the pair-HMM |
+| `CALLWGS_MQ_CAP` | 1 | `0`: do not cap the evidence of a read by its mapping quality |
+| `CALLWGS_ASM_SKIP` | 1 | `0`: also assemble clusters of SNVs without gaps or clips |
+| `CALLWGS_CLUSTER_SPAN` | 300 | longest cluster in bases, from its first candidate |
+| `CALLWGS_PER_START` | 50 | most reads that begin at the same base |
+| `CALLWGS_SPLIT_12` | 1 | `0`: two alleles whose events sit at different positions stay one record instead of one record per event (as GATK writes them) |
+| `CALLWGS_HP_STUTTER` | 1 | `0`: in homopolymers from 14 bases one read may argue without the limit of the measured slippage rate |
+| `CALLWGS_TRACT_JOIN` | 1 | `0`: an indel does not pull the candidates of its repeat into its cluster |
+| `CALLWGS_TRIM_DUP` | 1 | `0`: the window of an indel ends before a repeated copy of its sequence |
+| `CALLWGS_ASM_KMORE` | 1 | `0`: assembly with k up to 55 only |
+| `CALLWGS_CAND_AF` | 0.1 | smallest fraction of fragments for an SNV candidate |
+| `CALLWGS_STRAND2_OFF` | 1 | `0`: strand filter also for the alleles of a 1/2 site |
+| `CALLWGS_HMM8` | 1 | `0`: one haplotype at a time (same result, slower) |
+| `CALLWGS_BAND` | 16 | half width of the pair-HMM band |
+| `CALLWGS_MAX_DEPTH` | 100 | most reads used per cluster |
+| `CALLWGS_MODEL` | 2 | learned model that rejects false calls; `0`: none |
+| `CALLWGS_GT_MODEL` | 2 | learned model that checks the genotype; `0`: none |
+| `CALLWGS_KEEP12` | 1 | `0`: the capped choice of the genotype may fold two different alleles into one, also where the full evidence favours two |
+| `CALLWGS_SW_BAND` | 32 | band of the haplotype alignment; falls back to the full matrix at its edge (same result) |
+| `CALLWGS_GCIO_BAM` | 1 | `0`: read BAM with noodles instead of gc-io (same result, slower) |
+| `CALLWGS_CONFLICT_SEQ` | 3 | fragments an allele needs to stay a candidate when the assembly at the same place holds only another sequence |
+| `CALLWGS_CLIP_TRIGGER` | 3 | reads soft-clipped within 10 bases of each other that open a cluster for the assembly, for long insertions |
+| `CALLWGS_DEDUP` | 1 | `0`: a variant found by two clusters is written twice |
+| `CALLWGS_PRIOR12_SUP` | 3 | reads each of two different alleles needs, so that the site gets the prior of a homozygous one |
+| `CALLWGS_FLIP_MARGIN` | 10 | the genotype model does not overturn an indel genotype that the reads favour by more than this (log10) |
+| `CALLWGS_CLIP_NEAR` | 5 | such clips count only without another candidate within this many bases |
+| `CALLWGS_DEFAULTS` | on | `0`: start from the bare method of brca12-wgs 2.0; only variables that are set count |
+| `CALLWGS_SORT_OUT` | on | `0` (with `CALLWGS_DEDUP=0`): records in the order of the work units, as before |
+| `CALLWGS_FEATURES` | off | `1`: write every candidate with the features of the learned models (for [validate](validate.md)) |
+| `CALLWGS_PROFILE` | off | set: time per step on standard error |
+| `CALLWGS_QUIET` | off | set: no progress on standard error |
+| `CALL_WGS_LANG` | from `LANG` | first language of the page PREFIX.html (`de` or `en`) |

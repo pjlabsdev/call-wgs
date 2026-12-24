@@ -229,7 +229,7 @@ pub fn events(refw: &[u8], hap: &[u8]) -> Vec<(usize, Vec<u8>, Vec<u8>)> {
     ops_to_events(refw, hap, &ops)
 }
 
-static SW_BAND: std::sync::LazyLock<i64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_SW_BAND").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static SW_BAND: std::sync::LazyLock<i64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SW_BAND").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
 /// global alignment operations (0 = M, 1 = D, 2 = I) within the diagonals dmin..=dmax (j - i);
 /// with guard Some(B) (the band reaches B diagonals beyond both ends): None unless the result is

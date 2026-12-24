@@ -1,0 +1,57 @@
+//! Settings: every method switch is an environment variable CALLWGS_X. A variable that is not set
+//! takes the value below, which is the measured state (CHANGELOG: numbers of each switch).
+//! CALLWGS_DEFAULTS=0 starts from the bare method of brca12-wgs 2.0 instead.
+
+pub const DEFAULTS: &[(&str, &str)] = &[
+    ("CALLWGS_TRIM", "40"),
+    ("CALLWGS_MATE_CAP", "22"),
+    ("CALLWGS_GT_CAP", "1.5"),
+    ("CALLWGS_SUPP", "0"),
+    ("CALLWGS_FAST", "1"),
+    ("CALLWGS_MQ_CAP", "1"),
+    ("CALLWGS_ASM_SKIP", "1"),
+    ("CALLWGS_CLUSTER_SPAN", "300"),
+    ("CALLWGS_PER_START", "50"),
+    ("CALLWGS_SPLIT_12", "1"),
+    ("CALLWGS_HP_STUTTER", "1"),
+    ("CALLWGS_TRACT_JOIN", "1"),
+    ("CALLWGS_TRIM_DUP", "1"),
+    ("CALLWGS_ASM_KMORE", "1"),
+    ("CALLWGS_CAND_AF", "0.1"),
+    ("CALLWGS_STRAND2_OFF", "1"),
+    ("CALLWGS_HMM8", "1"),
+    ("CALLWGS_BAND", "16"),
+    ("CALLWGS_MAX_DEPTH", "100"),
+    ("CALLWGS_MODEL", "2"),
+    ("CALLWGS_GT_MODEL", "2"),
+    ("CALLWGS_KEEP12", "1"),
+    ("CALLWGS_SW_BAND", "32"),
+    ("CALLWGS_GCIO_BAM", "1"),
+    ("CALLWGS_CONFLICT_SEQ", "3"),
+    ("CALLWGS_CLIP_TRIGGER", "3"),
+    ("CALLWGS_DEDUP", "1"),
+    ("CALLWGS_PRIOR12_SUP", "3"),
+    ("CALLWGS_FLIP_MARGIN", "10"),
+    ("CALLWGS_CLIP_NEAR", "5"),
+];
+
+/// value of a switch: the environment first, then the measured default
+pub fn var(name: &str) -> Result<String, std::env::VarError> {
+    match std::env::var(name) {
+        Err(std::env::VarError::NotPresent) if !std::env::var("CALLWGS_DEFAULTS").is_ok_and(|v| v == "0") => {
+            DEFAULTS.iter().find(|d| d.0 == name).map(|d| d.1.to_string()).ok_or(std::env::VarError::NotPresent)
+        }
+        r => r,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn every_default_is_read_somewhere() {
+        let src = [include_str!("caller.rs"), include_str!("main.rs"), include_str!("reads.rs"), include_str!("assemble.rs")].concat();
+        for (k, _) in super::DEFAULTS {
+            assert!(src.contains(&format!("cfg::var(\"{k}\")")), "{k}");
+        }
+    }
+}

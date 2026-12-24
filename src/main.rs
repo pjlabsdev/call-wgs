@@ -6,12 +6,20 @@
 #![allow(clippy::needless_range_loop, clippy::large_enum_variant, clippy::type_complexity, clippy::collapsible_if)]
 mod assemble;
 mod caller;
+mod cfg;
+mod errors;
 mod fasta;
 #[allow(dead_code)]
 mod gbdt;
+mod html;
+mod mcp;
 mod reads;
+mod report;
+mod runlog;
+mod stats;
 
-use rayon::prelude::*;
+use errors::fail;
+use serde_json::json;
 use std::io::{self, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -36,13 +44,16 @@ impl Write for Out {
     }
 }
 
-const USAGE: &str = "call-wgs call --bam IN.bam|IN.cram --ref REF.fa --out OUT.vcf|OUT.vcf.gz [--region chr20[:start-end]]... [--threads N] [--sample NAME] [--chunk BASES]
-call-wgs faidx REF.fa
+const USAGE: &str = "call-wgs call --bam IN.bam|IN.cram --ref REF.fa --out PREFIX.vcf.gz [--region chr20[:start-end]]... [--threads N] [--sample NAME] [--chunk BASES]
+call-wgs html PREFIX.json                     result page PREFIX.html again
+call-wgs report PREFIX.json [--text de|en]    report part genome.report.v1
+call-wgs diag PREFIX                          diagnostic package of a run (log and version, no variants)
+call-wgs mcp                                  MCP server over stdio
+call-wgs faidx REF.fa                         index of the reference
 call-wgs --version";
 
-fn die(msg: &str) -> ! {
-    eprintln!("call-wgs: {msg}");
-    std::process::exit(2)
+fn usage(msg: &str) -> ! {
+    fail("CW-E001", &format!("{msg}\n{USAGE}"))
 }
 
 struct Opts {
@@ -56,26 +67,41 @@ struct Opts {
 }
 
 fn parse(args: &[String]) -> Opts {
-    let mut o = Opts { bam: String::new(), reference: String::new(), out: String::new(), regions: vec![], threads: 0, sample: None, chunk: 500_000 };
+    // chunk: all measurements ran with 250 kb; 500 kb gives the same records on chr20
+    let mut o = Opts { bam: String::new(), reference: String::new(), out: String::new(), regions: vec![], threads: 0, sample: None, chunk: 250_000 };
     let mut i = 0;
     while i < args.len() {
-        let v = || args.get(i + 1).cloned().unwrap_or_else(|| die(&format!("{} needs a value", args[i])));
+        let v = || args.get(i + 1).cloned().unwrap_or_else(|| usage(&format!("{} needs a value", args[i])));
         match args[i].as_str() {
             "--bam" | "-i" => o.bam = v(),
             "--ref" | "-r" => o.reference = v(),
             "--out" | "-o" => o.out = v(),
             "--region" => o.regions.push(v()),
-            "--threads" | "-t" => o.threads = v().parse().unwrap_or_else(|_| die("--threads: number expected")),
+            "--threads" | "-t" => o.threads = v().parse().unwrap_or_else(|_| usage("--threads: number expected")),
             "--sample" => o.sample = Some(v()),
-            "--chunk" => o.chunk = v().parse().unwrap_or_else(|_| die("--chunk: number expected")),
-            x => die(&format!("unknown option {x}\n{USAGE}")),
+            "--chunk" => o.chunk = v().parse().ok().filter(|c| *c > 0).unwrap_or_else(|| usage("--chunk: number above 0 expected")),
+            x => usage(&format!("unknown option {x}")),
         }
         i += 2;
     }
     if o.bam.is_empty() || o.reference.is_empty() || o.out.is_empty() {
-        die(USAGE);
+        usage("--bam, --ref and --out are needed");
     }
     o
+}
+
+/// PREFIX of the files next to the VCF
+fn prefix_of(out: &str) -> &str {
+    out.strip_suffix(".vcf.gz").or_else(|| out.strip_suffix(".vcf")).unwrap_or(out)
+}
+
+fn need_file(p: &str, what: &str) {
+    match std::fs::metadata(p) {
+        Err(e) => fail("CW-E010", &format!("{what} not found: {p} ({e})")),
+        Ok(m) if m.is_dir() => fail("CW-E012", &format!("{what} is a folder, not a file: {p}")),
+        Ok(m) if m.len() == 0 => fail("CW-E011", &format!("{what} is empty: {p}")),
+        Ok(_) => {}
+    }
 }
 
 /// primary assembly contigs (chr1-22, X, Y, M and the same without "chr")
@@ -89,113 +115,157 @@ fn parse_region(r: &str, fa: &fasta::Fasta) -> (String, u64, u64) {
         Some((n, x)) if fa.index.contains_key(n) => (n.to_string(), Some(x)),
         _ => (r.to_string(), None),
     };
-    let len = fa.index.get(&name).unwrap_or_else(|| die(&format!("region {r}: contig not in the reference"))).len;
+    let len = fa.index.get(&name).unwrap_or_else(|| fail("CW-E017", &format!("region {r}: contig not in the reference"))).len;
     match range {
         None => (name, 0, len),
         Some(x) => {
             let x = x.replace(',', "");
-            let (a, b) = x.split_once('-').unwrap_or_else(|| die(&format!("region {r}: start-end expected")));
-            let a: u64 = a.parse().unwrap_or_else(|_| die(&format!("region {r}: bad start")));
-            let b: u64 = b.parse().unwrap_or_else(|_| die(&format!("region {r}: bad end")));
+            let (a, b) = x.split_once('-').unwrap_or_else(|| fail("CW-E017", &format!("region {r}: start-end expected")));
+            let a: u64 = a.parse().unwrap_or_else(|_| fail("CW-E017", &format!("region {r}: bad start")));
+            let b: u64 = b.parse().unwrap_or_else(|_| fail("CW-E017", &format!("region {r}: bad end")));
+            if a.saturating_sub(1) >= b.min(len) {
+                fail("CW-E017", &format!("region {r}: empty"));
+            }
             (name, a.saturating_sub(1), b.min(len))
         }
     }
 }
 
-fn run_call(o: Opts) -> io::Result<()> {
-    let t0 = Instant::now();
-    if o.threads > 0 {
-        rayon::ThreadPoolBuilder::new().num_threads(o.threads).build_global().map_err(io::Error::other)?;
+fn run_call(o: Opts) {
+    let args: Vec<String> = std::env::args().collect();
+    let prefix = prefix_of(&o.out).to_string();
+    runlog::start(&prefix).unwrap_or_else(|e| fail("CW-E020", &format!("{prefix}.log.jsonl: {e}")));
+    // results of an earlier run under the same name do not stay next to a failed one
+    for e in ["json", "report.json", "html"] {
+        let _ = std::fs::remove_file(format!("{prefix}.{e}"));
     }
-    let fa = fasta::Fasta::open(&o.reference)?;
-    let bam_contigs = reads::contigs(&o.bam, Some(&o.reference))?;
-    let sample = o.sample.clone().unwrap_or_else(|| {
-        reads::header_text(&o.bam, Some(&o.reference))
-            .ok()
-            .and_then(|h| h.lines().find(|l| l.starts_with("@RG")).and_then(|l| l.split('\t').find_map(|f| f.strip_prefix("SM:")).map(str::to_string)))
-            .unwrap_or_else(|| "SAMPLE".into())
-    });
+    if o.threads > 0 {
+        let _ = rayon::ThreadPoolBuilder::new().num_threads(o.threads).build_global();
+    }
+    let nt = rayon::current_num_threads().max(1);
+    need_file(&o.bam, "input");
+    need_file(&o.reference, "reference");
+    runlog::header(
+        if o.bam.to_ascii_lowercase().ends_with(".cram") { "cram" } else { "bam" },
+        &args,
+        json!({"threads": nt, "chunk": o.chunk, "regions": o.regions, "sample": o.sample}),
+        vec![runlog::file_info(&o.bam)],
+        json!({"name": base(&o.reference), "bytes": std::fs::metadata(&o.reference).map(|m| m.len()).ok()}),
+    );
+    if !std::path::Path::new(&format!("{}.fai", o.reference)).is_file() {
+        fail("CW-E015", &format!("{}.fai not found", o.reference));
+    }
+    if !reads::has_index(&o.bam) {
+        fail("CW-E013", &format!("no index next to {}", o.bam));
+    }
+    let fa = fasta::Fasta::open(&o.reference).unwrap_or_else(|e| fail("CW-E015", &e.to_string()));
+    let bam_contigs = reads::contigs(&o.bam).unwrap_or_else(|e| fail("CW-E014", &format!("{}: {e}", o.bam)));
+    let head = reads::header_text(&o.bam).unwrap_or_default();
+    let sample = o.sample.clone().unwrap_or_else(|| sample_name(&head));
     let regions: Vec<(String, u64, u64)> = if o.regions.is_empty() {
         fa.order.iter().filter(|c| primary(c) && bam_contigs.iter().any(|(b, _)| b == *c)).map(|c| (c.clone(), 0, fa.index[c].len)).collect()
     } else {
-        o.regions.iter().map(|r| parse_region(r, &fa)).collect()
+        merge_regions(o.regions.iter().map(|r| parse_region(r, &fa)).collect(), &fa)
     };
-    let p = &caller::DEFAULT;
+    if regions.is_empty() {
+        fail("CW-E016", &format!("no contig in common; the reads name {}", bam_contigs.iter().take(3).map(|c| c.0.as_str()).collect::<Vec<_>>().join(", ")));
+    }
+    for (c, _, _) in &regions {
+        match bam_contigs.iter().find(|b| b.0 == *c) {
+            Some(b) if b.1 != fa.index[c].len => fail("CW-E016", &format!("{c} has {} bases in the reads and {} in the reference", b.1, fa.index[c].len)),
+            Some(_) => {}
+            None => fail("CW-E016", &format!("{c} is not a contig of the reads")),
+        }
+    }
+    let build = stats::build(["chr1", "1"].iter().find_map(|c| fa.index.get(*c)).map(|e| e.len));
+    runlog::decision("input", "reference", build, "length of chromosome 1", json!({"build": build}));
+    runlog::decision("input", "sample", &sample, if o.sample.is_some() { "given with --sample" } else { "SM of the first @RG line, or SAMPLE" }, json!({}));
+    let total: u64 = regions.iter().map(|r| r.2 - r.1).sum();
     // written under a provisional name and renamed once complete; OUT.vcf.gz is BGZF with a
     // Tabix index (gc-io), anything else plain VCF text
-    let gz = o.out.ends_with(".gz");
-    let tmp = format!("{}.tmp", o.out);
-    let file = io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
-    let mut out = if gz {
+    let step = runlog::begin("call");
+    let st = write_vcf(&o, &fa, &regions, build, &sample, total).unwrap_or_else(|e| {
+        let _ = std::fs::remove_file(format!("{}.tmp", o.out));
+        fail(if e.kind() == io::ErrorKind::StorageFull || e.to_string().starts_with(OUT_ERR) { "CW-E020" } else { "CW-E014" }, &e.to_string())
+    });
+    if st.contigs.values().all(|c| c.reads == 0) {
+        let _ = std::fs::remove_file(format!("{}.tmp", o.out));
+        fail("CW-E018", &format!("no usable read in {} bases", total));
+    }
+    let n = st.json();
+    step.end(json!({"bases": total, "reads": st.contigs.values().map(|c| c.reads).sum::<u64>(), "records": n["records"], "pass": n["pass"], "filtered": n["filtered"]}));
+    for (f, k) in n["filters"].as_object().into_iter().flatten() {
+        runlog::decision("call", &format!("filter {f}"), "rejected", "records that did not pass; they stay in the VCF with this FILTER", json!({"records": k}));
+    }
+    runlog::decision("call", "sex", n["sex"]["call"].as_str().unwrap_or(""), "depth of X and Y against the autosomes", n["sex"].clone());
+    let step = runlog::begin("write");
+    let out_err = |e: io::Error| -> ! { fail("CW-E020", &e.to_string()) };
+    std::fs::rename(format!("{}.tmp", o.out), &o.out).unwrap_or_else(|e| out_err(e));
+    let mut files = vec![o.out.clone()];
+    if o.out.ends_with(".gz") {
+        gc_io::index::tabix::index_file(std::path::Path::new(&o.out), &gc_io::index::tabix::Conf::VCF, 0, nt).unwrap_or_else(|e| out_err(e));
+        files.push(format!("{}.tbi", o.out));
+    }
+    let mut res = json!({
+        "schema": stats::SCHEMA, "tool": "call-wgs", "version": env!("CARGO_PKG_VERSION"), "commit": option_env!("CALL_WGS_COMMIT").unwrap_or("unknown"),
+        "sample": sample, "input": base(&o.bam), "reference": {"name": base(&o.reference), "build": build},
+        "regions": if o.regions.is_empty() { json!("all chromosomes") } else { json!(regions.iter().map(|r| format!("{}:{}-{}", r.0, r.1 + 1, r.2)).collect::<Vec<_>>()) },
+        "vcf": base(&o.out),
+    });
+    res.as_object_mut().unwrap().extend(n.as_object().unwrap().clone());
+    std::fs::write(format!("{prefix}.json"), serde_json::to_string_pretty(&res).unwrap() + "\n").unwrap_or_else(|e| out_err(e));
+    files.push(format!("{prefix}.json"));
+    step.end(json!({"files": files.len() + 2}));
+    files.extend(["report.json", "html"].map(|e| format!("{prefix}.{e}")));
+    runlog::finish(true, files.iter().map(|f| base(f)).collect());
+    // the page shows the finished log
+    html::write(&prefix).unwrap_or_else(|e| fail("CW-E020", &e));
+    caller::prof::report();
+    eprintln!("call-wgs: {} variants ({} SNV, {} indel), {:.1} s", st.pass, n["snv"]["n"], n["indel"]["n"], runlog::secs());
+}
+
+fn base(p: &str) -> String {
+    std::path::Path::new(p).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn sample_name(header: &str) -> String {
+    header.lines().find(|l| l.starts_with("@RG")).and_then(|l| l.split('\t').find_map(|f| f.strip_prefix("SM:"))).unwrap_or("SAMPLE").to_string()
+}
+
+/// regions in reference order, overlapping ones joined, so that the VCF is sorted and no variant
+/// is written twice
+fn merge_regions(mut v: Vec<(String, u64, u64)>, fa: &fasta::Fasta) -> Vec<(String, u64, u64)> {
+    let at = |c: &str| fa.order.iter().position(|x| x == c);
+    v.sort_by_key(|r| (at(&r.0), r.1, r.2));
+    let mut o: Vec<(String, u64, u64)> = vec![];
+    for r in v {
+        match o.last_mut() {
+            Some(l) if l.0 == r.0 && r.1 <= l.2 => l.2 = l.2.max(r.2),
+            _ => o.push(r),
+        }
+    }
+    o
+}
+
+const OUT_ERR: &str = "output: ";
+
+fn write_vcf(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], build: &str, sample: &str, total: u64) -> io::Result<stats::Stats> {
+    let out_err = |e: io::Error| io::Error::new(e.kind(), format!("{OUT_ERR}{e}"));
+    let file = io::BufWriter::with_capacity(1 << 20, std::fs::File::create(format!("{}.tmp", o.out)).map_err(out_err)?);
+    let mut out = if o.out.ends_with(".gz") {
         Out::Gz(gc_io::bgzf::MtWriter::new(file, rayon::current_num_threads().max(1), gc_io::bgzf::DEFAULT_LEVEL))
     } else {
         Out::Plain(file)
     };
     let contigs: Vec<(String, u64)> = fa.order.iter().map(|c| (c.clone(), fa.index[c].len)).collect();
     let command: Vec<String> = std::env::args().collect();
-    caller::write_vcf_header(&mut out, &sample, &contigs, &command.join(" "))?;
-    let total: u64 = regions.iter().map(|r| r.2 - r.1).sum();
-    let done = AtomicU64::new(0);
-    let mut n_calls = 0usize;
-    let mut sorter = SortOut::new();
-    if std::env::var("CALLWGS_QUEUE").is_ok_and(|v| v == "1") {
-        n_calls = run_queue(&o, &fa, &regions, p, &mut out, t0, total)?;
-    } else {
-        for (chrom, rs, re) in &regions {
-            let seq = fa.contig(chrom)?;
-            let mut chunks = vec![];
-            let mut s = *rs;
-            while s < *re {
-                let e = (s + o.chunk).min(*re);
-                chunks.push((s, e));
-                s = e;
-            }
-            let pad = 1000u64;
-            let results: Vec<io::Result<Vec<caller::Call>>> = chunks
-                .par_iter()
-                .map_init(
-                    || reads::Reader::open(&o.bam, Some(&o.reference)),
-                    |rd, &(s, e)| {
-                        let rd = rd.as_mut().map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
-                        let fs = s.saturating_sub(p.window_margin + 200);
-                        let fe = (e + p.window_margin + 200).min(seq.len() as u64);
-                        let mut raw = vec![];
-                        let t_f = Instant::now();
-                        rd.fetch(chrom, fs, fe, &mut |r| raw.push(r))?;
-                        caller::prof::add(4, t_f.elapsed(), raw.len() as u64);
-                        let rds = caller::prepare_reads(raw, p);
-                        let lo = rds.iter().map(|r| r.start).min().unwrap_or(fs).min(fs).saturating_sub(pad);
-                        let hi = (rds.iter().map(|r| r.end).max().unwrap_or(fe).max(fe) + pad).min(seq.len() as u64);
-                        let t_w = Instant::now();
-                        let calls = caller::call_window(&rds, &seq[lo as usize..hi as usize], lo, chrom, s, e, p);
-                        caller::prof::add(6, t_w.elapsed(), 1);
-                        let d = done.fetch_add(e - s, Ordering::Relaxed) + (e - s);
-                        if std::env::var_os("CALLWGS_QUIET").is_none() {
-                            eprintln!("call-wgs: {chrom}:{}-{} fertig, {:.1} % ({:.0} s)", s + 1, e, 100.0 * d as f64 / total as f64, t0.elapsed().as_secs_f64());
-                        }
-                        Ok(calls)
-                    },
-                )
-                .collect();
-            for (r, &(_, e)) in results.into_iter().zip(&chunks) {
-                let calls = r?;
-                n_calls += calls.len();
-                sorter.push(&mut out, calls, e)?;
-            }
-            sorter.flush(&mut out)?;
-        }
-    }
+    caller::write_vcf_header(&mut out, sample, &contigs, &command.join(" ")).map_err(out_err)?;
+    let st = run_queue(o, fa, regions, build, &caller::DEFAULT, &mut out, total)?;
     match out {
-        Out::Plain(mut f) => f.flush()?,
-        Out::Gz(w) => w.finish()?.flush()?,
+        Out::Plain(mut f) => f.flush().map_err(out_err)?,
+        Out::Gz(w) => w.finish().and_then(|mut f| f.flush()).map_err(out_err)?,
     }
-    std::fs::rename(&tmp, &o.out)?;
-    if gz {
-        gc_io::index::tabix::index_file(std::path::Path::new(&o.out), &gc_io::index::tabix::Conf::VCF, 0, rayon::current_num_threads().max(1))?;
-    }
-    caller::prof::report();
-    eprintln!("call-wgs: {n_calls} Varianten, {:.1} s", t0.elapsed().as_secs_f64());
-    Ok(())
+    Ok(st)
 }
 
 /// Writes chunk results in genome order. A call left-aligned across a chunk border (indel in a
@@ -213,19 +283,26 @@ struct SortOut {
     on: bool,
     dedup: bool,
     pending: Vec<caller::Call>,
+    stats: stats::Stats,
 }
 
 const SORT_HOLD: u64 = 10_000;
 
 impl SortOut {
-    fn new() -> Self {
-        let dedup = std::env::var("CALLWGS_DEDUP").is_ok_and(|v| v == "1");
-        SortOut { on: dedup || std::env::var("CALLWGS_SORT_OUT").map_or(true, |v| v != "0"), dedup, pending: vec![] }
+    fn new(stats: stats::Stats) -> Self {
+        let dedup = crate::cfg::var("CALLWGS_DEDUP").is_ok_and(|v| v == "1");
+        SortOut { on: dedup || crate::cfg::var("CALLWGS_SORT_OUT").map_or(true, |v| v != "0"), dedup, pending: vec![], stats }
+    }
+    fn write(&mut self, out: &mut dyn Write, calls: &[caller::Call]) -> io::Result<()> {
+        for c in calls {
+            self.stats.record(c);
+        }
+        caller::write_vcf_records(out, calls).map_err(|e| io::Error::new(e.kind(), format!("{OUT_ERR}{e}")))
     }
     /// calls of one chunk ending at `end`, chunks given in genome order
     fn push(&mut self, out: &mut dyn Write, calls: Vec<caller::Call>, end: u64) -> io::Result<()> {
         if !self.on {
-            return caller::write_vcf_records(out, &calls);
+            return self.write(out, &calls);
         }
         if let (Some(a), Some(b)) = (self.pending.first(), calls.first()) {
             if a.chrom != b.chrom {
@@ -251,21 +328,19 @@ impl SortOut {
         }
         let cut = self.pending.partition_point(|c| c.allele.pos + SORT_HOLD < end);
         let rest = self.pending.split_off(cut);
-        caller::write_vcf_records(out, &self.pending)?;
-        self.pending = rest;
-        Ok(())
+        let ready = std::mem::replace(&mut self.pending, rest);
+        self.write(out, &ready)
     }
     fn flush(&mut self, out: &mut dyn Write) -> io::Result<()> {
-        caller::write_vcf_records(out, &self.pending)?;
-        self.pending.clear();
-        Ok(())
+        let ready = std::mem::take(&mut self.pending);
+        self.write(out, &ready)
     }
 }
 
-/// CALLWGS_QUEUE=1: one queue of chunks over all regions in genome order, taken by the worker
+/// One queue of chunks over all regions in genome order, taken by the worker
 /// threads one at a time, and an in-order writer; no wait at the end of each contig and no
 /// rayon range split that leaves a slow middle chunk for last. Output byte-identical.
-fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], p: &caller::Params, out: &mut Out, t0: Instant, total: u64) -> io::Result<usize> {
+fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], build: &str, p: &caller::Params, out: &mut Out, total: u64) -> io::Result<stats::Stats> {
     use std::collections::{BTreeMap, HashMap};
     use std::sync::{Arc, Mutex};
     let mut chunks: Vec<(usize, u64, u64)> = vec![];
@@ -284,14 +359,13 @@ fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], p: &ca
     // reference sequences of the contigs in work, dropped after their last chunk
     let seqs: Mutex<(HashMap<usize, Arc<Vec<u8>>>, HashMap<usize, usize>)> = Mutex::new((HashMap::new(), left));
     let next = AtomicU64::new(0);
-    let done = AtomicU64::new(0);
     let nt = rayon::current_num_threads().max(1);
-    let (tx, rx) = std::sync::mpsc::channel::<(usize, io::Result<Vec<caller::Call>>)>();
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, io::Result<(Vec<caller::Call>, stats::Contig)>)>();
     let pad = 1000u64;
-    std::thread::scope(|sc| -> io::Result<usize> {
+    std::thread::scope(|sc| -> io::Result<stats::Stats> {
         for _ in 0..nt {
             let tx = tx.clone();
-            let (chunks, seqs, next, done) = (&chunks, &seqs, &next, &done);
+            let (chunks, seqs, next) = (&chunks, &seqs, &next);
             sc.spawn(move || {
                 let mut rd = reads::Reader::open(&o.bam, Some(&o.reference));
                 loop {
@@ -301,7 +375,7 @@ fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], p: &ca
                     }
                     let (ci, s, e) = chunks[i];
                     let chrom = &regions[ci].0;
-                    let res = (|| -> io::Result<Vec<caller::Call>> {
+                    let res = (|| -> io::Result<(Vec<caller::Call>, stats::Contig)> {
                         let seq = {
                             let mut g = seqs.lock().unwrap();
                             match g.0.get(&ci) {
@@ -320,6 +394,7 @@ fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], p: &ca
                         let t_f = Instant::now();
                         rd.fetch(chrom, fs, fe, &mut |r| raw.push(r))?;
                         caller::prof::add(4, t_f.elapsed(), raw.len() as u64);
+                        let cov = stats::chunk(&raw, &seq, s, e, stats::par(build, chrom));
                         let rds = caller::prepare_reads(raw, p);
                         let lo = rds.iter().map(|r| r.start).min().unwrap_or(fs).min(fs).saturating_sub(pad);
                         let hi = (rds.iter().map(|r| r.end).max().unwrap_or(fe).max(fe) + pad).min(seq.len() as u64);
@@ -332,13 +407,10 @@ fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], p: &ca
                         *l -= 1;
                         if *l == 0 {
                             g.0.remove(&ci);
+                            reads::forget_references();
                         }
-                        Ok(calls)
+                        Ok((calls, cov))
                     })();
-                    let d = done.fetch_add(e - s, Ordering::Relaxed) + (e - s);
-                    if std::env::var_os("CALLWGS_QUIET").is_none() {
-                        eprintln!("call-wgs: {chrom}:{}-{} fertig, {:.1} % ({:.0} s)", s + 1, e, 100.0 * d as f64 / total as f64, t0.elapsed().as_secs_f64());
-                    }
                     if tx.send((i, res)).is_err() {
                         break;
                     }
@@ -349,38 +421,51 @@ fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], p: &ca
         // in-order writer: results wait in a buffer until all earlier chunks are written
         let mut buf: BTreeMap<usize, Vec<caller::Call>> = BTreeMap::new();
         let mut want = 0usize;
-        let mut n_calls = 0usize;
-        let mut sorter = SortOut::new();
+        let mut sorter = SortOut::new(stats::Stats::new(regions));
+        let quiet = std::env::var_os("CALLWGS_QUIET").is_some();
+        let (since, mut said, mut done) = (runlog::secs(), 0.0, 0u64);
         for (i, r) in rx {
-            buf.insert(i, r?);
+            let (calls, cov) = r?;
+            let (ci, s, e) = chunks[i];
+            sorter.stats.coverage(&regions[ci].0, &cov);
+            buf.insert(i, calls);
+            done += e - s;
+            // a sign of life at most every 2 seconds
+            if runlog::secs() - said >= 2.0 || done == total {
+                said = runlog::secs();
+                runlog::progress("call", done, total, since);
+                if !quiet {
+                    eprintln!("call-wgs: {:.1} % ({said:.0} s)", 100.0 * done as f64 / total as f64);
+                }
+            }
             while let Some(calls) = buf.remove(&want) {
-                n_calls += calls.len();
                 sorter.push(&mut *out, calls, chunks[want].2)?;
                 want += 1;
             }
         }
         sorter.flush(&mut *out)?;
-        Ok(n_calls)
+        Ok(sorter.stats)
     })
 }
 
 fn main() {
+    errors::install_panic_hook();
     let args: Vec<String> = std::env::args().collect();
-    let res = match args.get(1).map(String::as_str) {
-        Some("--version") | Some("-V") => {
-            println!("call-wgs {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
+    let rest = args.get(2..).unwrap_or(&[]);
+    match args.get(1).map(String::as_str) {
+        Some("--version") | Some("-V") => println!("call-wgs {} ({})", env!("CARGO_PKG_VERSION"), option_env!("CALL_WGS_COMMIT").unwrap_or("unknown")),
+        Some("call") => run_call(parse(rest)),
+        Some("html") => html::run(rest),
+        Some("report") => report::run(rest),
+        Some("diag") => runlog::diag(rest),
+        Some("mcp") => mcp::run(),
+        Some("bench-hmm") => caller::bench_hmm(),
+        Some("faidx") => {
+            let p = rest.first().unwrap_or_else(|| usage("faidx needs a FASTA file"));
+            need_file(p, "reference");
+            fasta::faidx(p).unwrap_or_else(|e| fail("CW-E020", &format!("{p}.fai: {e}")));
         }
-        Some("call") => run_call(parse(&args[2..])),
-        Some("bench-hmm") => {
-            caller::bench_hmm();
-            Ok(())
-        }
-        Some("faidx") => fasta::faidx(args.get(2).unwrap_or_else(|| die(USAGE))),
-        _ => die(USAGE),
-    };
-    if let Err(e) = res {
-        die(&e.to_string());
+        _ => usage("no command"),
     }
 }
 
@@ -413,7 +498,7 @@ mod sort_out_tests {
     /// is written in order, and an identical record from two clusters only once
     #[test]
     fn border_order_and_dedup() {
-        let mut so = SortOut { on: true, dedup: true, pending: vec![] };
+        let mut so = SortOut { on: true, dedup: true, pending: vec![], stats: stats::Stats::default() };
         let mut out = vec![];
         so.push(&mut out, vec![call(100, "A", "G"), call(250_058, "C", "T"), call(250_098, "G", "C")], 250_000).unwrap();
         so.push(&mut out, vec![call(249_999, "A", "AT"), call(250_098, "G", "C"), call(300_000, "T", "C")], 500_000).unwrap();

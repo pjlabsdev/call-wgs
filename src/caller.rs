@@ -198,7 +198,7 @@ fn candidates(reads: &[Read], rf: &[u8], off: u64, p: &Params) -> HashMap<Allele
     out
 }
 
-static CLIP_RESCUE: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CLIP_RESCUE").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static CLIP_RESCUE: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CLIP_RESCUE").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
 /// Read clean-up before calling, as GATK HaplotypeCaller (and brca12-wgs 1.1) do: bases past the
 /// fragment end (adapter read-through, from the insert size), low-quality ends (base quality < 10)
@@ -331,8 +331,8 @@ fn clip_read(r: &mut Read) {
 
 /// GATK-style handling of overlapping mates: where both mates of a fragment cover a reference
 /// position and their bases disagree, the base quality of both is set to 0 (uninformative).
-static NO_SUPP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_SUPP").is_ok_and(|v| v == "0"));
-static FAST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_FAST").is_ok_and(|v| v == "1"));
+static NO_SUPP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SUPP").is_ok_and(|v| v == "0"));
+static FAST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_FAST").is_ok_and(|v| v == "1"));
 
 /// Reference position of query base `qa` when the bases qa..qb are aligned without gaps or clips.
 fn gapless_start(r: &Read, qa: usize, qb: usize) -> Option<u64> {
@@ -365,7 +365,7 @@ fn gapless_start(r: &Read, qa: usize, qb: usize) -> Option<u64> {
     None
 }
 
-static MQ_CAP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MQ_CAP").is_ok_and(|v| v == "1"));
+static MQ_CAP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_MQ_CAP").is_ok_and(|v| v == "1"));
 /// The reads (sorted by start) that can overlap [a, b): no read is longer than MAX_SPAN on the reference.
 const MAX_SPAN: u64 = 2000;
 fn near(rs: &[Read], a: u64, b: u64) -> &[Read] {
@@ -374,16 +374,18 @@ fn near(rs: &[Read], a: u64, b: u64) -> &[Read] {
     &rs[lo..hi.max(lo)]
 }
 
-static MAX_SPAN_CL: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CLUSTER_SPAN").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
-static PER_START: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_PER_START").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
-static SPLIT_12: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_SPLIT_12").is_ok_and(|v| v == "1"));
-static CL_MAX: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CL_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(5));
-static CL_READ_HAPS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CL_READ_HAPS").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
-static PRIOR12_SUP: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_PRIOR12_SUP").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
-static READ_HAPS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_READ_HAPS").is_ok_and(|v| v == "1"));
-static ASM_SKIP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_ASM_SKIP").is_ok_and(|v| v == "1"));
-static GT_CAP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
-static MATE_CAP: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MATE_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static MAX_SPAN_CL: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CLUSTER_SPAN").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static PER_START: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_PER_START").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static SPLIT_12: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SPLIT_12").is_ok_and(|v| v == "1"));
+static CL_MAX: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CL_MAX").ok().and_then(|v| v.parse().ok()).unwrap_or(5));
+static CL_READ_HAPS: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CL_READ_HAPS").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static PRIOR12_SUP: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_PRIOR12_SUP").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static FLIP_MARGIN: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_FLIP_MARGIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+static CLIP_NEAR: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CLIP_NEAR").ok().and_then(|v| v.parse().ok()).unwrap_or(100));
+static READ_HAPS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_READ_HAPS").is_ok_and(|v| v == "1"));
+static ASM_SKIP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_ASM_SKIP").is_ok_and(|v| v == "1"));
+static GT_CAP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_GT_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+static MATE_CAP: std::sync::LazyLock<u8> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_MATE_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
 fn adjust_overlapping_mates(rs: &mut [Read]) {
     let mut by_name: HashMap<Vec<u8>, Vec<usize>> = HashMap::new();
@@ -815,7 +817,7 @@ fn hmm_banded_lanes_avx2(rr: &ReadRows, haps: &[&HapMask], o: i64, half: usize) 
     banded_lanes_body!(rr, haps, o, half)
 }
 
-static HMM8: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_HMM8").is_ok_and(|v| v == "1"));
+static HMM8: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_HMM8").is_ok_and(|v| v == "1"));
 
 /// `pair_hmm_banded` for many haplotypes, 8 per pass
 fn pair_hmm_banded_many(rr: &ReadRows, masks: &[HapMask], o: i64, half: usize) -> Vec<f64> {
@@ -850,7 +852,7 @@ fn pair_hmm_banded_many(rr: &ReadRows, masks: &[HapMask], o: i64, half: usize) -
     out
 }
 
-static BAND: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_BAND").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static BAND: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_BAND").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
 fn pair_hmm_banded(rr: &ReadRows, hap: &HapMask, o: i64, half: usize) -> f64 {
     if rr.bits.is_empty() || hap.m == 0 {
@@ -895,7 +897,7 @@ fn hmm_f64_avx2(rr: &ReadRows, hap: &HapMask) -> f64 {
 
 /// Single precision unless CALLWGS_HMM64=1 (as GATK: single precision first, double precision again
 /// when the single precision result is too small to trust); AVX2 where the CPU has it.
-static HMM64: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_HMM64").is_ok_and(|v| v == "1"));
+static HMM64: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_HMM64").is_ok_and(|v| v == "1"));
 #[cfg(target_arch = "x86_64")]
 static AVX2: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma"));
 
@@ -1010,7 +1012,7 @@ fn haplotype(rf: &[u8], off: u64, ws: u64, we: u64, alleles: &[&Allele]) -> Vec<
 
 /// Length of the longest tandem repeat tract (unit 1 to 4 bases, at least 2 copies) in the reference
 /// that touches [i, i + len] (0-based offsets into `rf`).
-static HP_STUTTER: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_HP_STUTTER").is_ok_and(|v| v == "1"));
+static HP_STUTTER: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_HP_STUTTER").is_ok_and(|v| v == "1"));
 
 /// Longest homopolymer run that one of the site's indels lengthens or shortens (0 if none does):
 /// the inserted or deleted bases are all the base of the run that follows the anchor.
@@ -1069,7 +1071,7 @@ fn tract_len(rf: &[u8], i: usize, len: usize) -> usize {
     best
 }
 
-static TRIM: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRIM").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static TRIM: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_TRIM").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
 /// Query bases of a read whose (approximate) reference position lies in [a, b): aligned bases at
 /// their position, inserted bases at the base before, soft-clipped bases extended past the ends.
@@ -1111,7 +1113,7 @@ fn overlaps(a: &Allele, b: &Allele) -> bool {
 /// Call variants in [start, end) (0-based) of `chrom`: candidates are grouped into clusters (gaps
 /// <= 10 bp); every read is aligned (pair-HMM) against the reference and the candidate haplotypes of
 /// its cluster; the best diploid pair of haplotypes gives the genotypes.
-static MISMAP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MISMAP").ok().and_then(|v| v.parse().ok()).unwrap_or(5.0));
+static MISMAP: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_MISMAP").ok().and_then(|v| v.parse().ok()).unwrap_or(5.0));
 
 /// Prepare reads of a window for calling: usable records, clipped as GATK, overlapping mates adjusted.
 pub fn prepare_reads(raw: Vec<Read>, p: &Params) -> Vec<Read> {
@@ -1147,7 +1149,7 @@ pub fn prepare_reads(raw: Vec<Read>, p: &Params) -> Vec<Read> {
     rs
 }
 
-static TRIM_DUP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRIM_DUP").is_ok_and(|v| v == "1"));
+static TRIM_DUP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_TRIM_DUP").is_ok_and(|v| v == "1"));
 
 /// Length of the reference stretch around an indel that repeats the indel's own sequence (a 13-bp
 /// insertion into two copies of an 18-bp unit: both copies). Reads scored only inside a shorter
@@ -1175,16 +1177,16 @@ fn dup_tract(rf: &[u8], off: u64, a: &Allele) -> usize {
     b - lo
 }
 
-static STRAND2_OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_STRAND2_OFF").is_ok_and(|v| v == "1"));
+static STRAND2_OFF: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_STRAND2_OFF").is_ok_and(|v| v == "1"));
 
-static ASM_CLIPS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_ASM_CLIPS").is_ok_and(|v| v == "1"));
+static ASM_CLIPS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_ASM_CLIPS").is_ok_and(|v| v == "1"));
 // CALLWGS_ASM_KMORE=1: k-mer sizes up to 85 when 25-55 all give cycles (VNTRs with long units)
-static ASM_KMORE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_ASM_KMORE").is_ok_and(|v| v == "1"));
+static ASM_KMORE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_ASM_KMORE").is_ok_and(|v| v == "1"));
 
-static CAND_AF: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CAND_AF").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+static CAND_AF: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CAND_AF").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
 
-static FEATURES: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_FEATURES").is_ok_and(|v| v == "1"));
-static MIN_QUAL: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MIN_QUAL").ok().and_then(|v| v.parse().ok()).unwrap_or(if MODEL.is_some() { 5.0 } else { 10.0 }));
+static FEATURES: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_FEATURES").is_ok_and(|v| v == "1"));
+static MIN_QUAL: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_MIN_QUAL").ok().and_then(|v| v.parse().ok()).unwrap_or(if MODEL.is_some() { 5.0 } else { 10.0 }));
 
 /// CALLWGS_MODEL=1: a learned model (gradient-boosted trees over the FT features, trained on HG002
 /// chr20 with GIAB v4.2.1 labels from vcfeval --squash-ploidy) decides PASS for every site down to
@@ -1192,18 +1194,18 @@ static MIN_QUAL: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env
 /// CALLWGS_MODEL_THR (0.4: fewest errors on HG003 and HG004, 4.12.)
 static MODEL: std::sync::LazyLock<Option<crate::gbdt::Model>> = std::sync::LazyLock::new(|| {
     // CALLWGS_MODEL=2: trained on HG002 chr17-22 (484k sites, 28 features), threshold 0.5
-    match std::env::var("CALLWGS_MODEL").as_deref() {
+    match crate::cfg::var("CALLWGS_MODEL").as_deref() {
         Ok("1") => Some(crate::gbdt::Model::from_text(include_str!("../models/real_v1.txt")).expect("models/real_v1.txt")),
         Ok("2") => Some(crate::gbdt::Model::from_text(include_str!("../models/real_v2.txt")).expect("models/real_v2.txt")),
         _ => None,
     }
 });
-static MODEL_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MODEL_THR").ok().and_then(|v| v.parse().ok()).unwrap_or(if std::env::var("CALLWGS_MODEL").as_deref() == Ok("2") { 0.5 } else { 0.4 }));
+static MODEL_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_MODEL_THR").ok().and_then(|v| v.parse().ok()).unwrap_or(if crate::cfg::var("CALLWGS_MODEL").as_deref() == Ok("2") { 0.5 } else { 0.4 }));
 /// CALLWGS_GT_MODEL=1: a second model (same features, trained on the real HG002 sites, label
 /// "genotype right" from plain vcfeval) flips 0/1 and 1/1 of biallelic calls it doubts
 /// (probability below CALLWGS_GT_THR, 0.5)
 static GT_MODEL: std::sync::LazyLock<Option<crate::gbdt::Model>> = std::sync::LazyLock::new(|| {
-    match std::env::var("CALLWGS_GT_MODEL").as_deref() {
+    match crate::cfg::var("CALLWGS_GT_MODEL").as_deref() {
         Ok("1") => Some(crate::gbdt::Model::from_text(include_str!("../models/gt_v1.txt")).expect("models/gt_v1.txt")),
         Ok("2") => Some(crate::gbdt::Model::from_text(include_str!("../models/gt_v2.txt")).expect("models/gt_v2.txt")),
         _ => None,
@@ -1213,25 +1215,25 @@ static GT_MODEL: std::sync::LazyLock<Option<crate::gbdt::Model>> = std::sync::La
 /// flips went this way, with a third or more of the reads on the reference). Measured 5.12.:
 /// 0.2 HG003 indel 173->163 but HG004 194->198 (true 1/1 with 10 of 27 stutter reads), 0.05 worse
 /// on both; not adopted
-static GT_THR_HET: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_THR_HET").ok().and_then(|v| v.parse().ok()).unwrap_or(*GT_THR));
-static GT_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GT_THR").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5));
+static GT_THR_HET: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_GT_THR_HET").ok().and_then(|v| v.parse().ok()).unwrap_or(*GT_THR));
+static GT_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_GT_THR").ok().and_then(|v| v.parse().ok()).unwrap_or(0.5));
 
-static KEEP12: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_KEEP12").is_ok_and(|v| v == "1"));
+static KEEP12: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_KEEP12").is_ok_and(|v| v == "1"));
 
-static STRAND_ML: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_STRAND_ML").is_ok_and(|v| v == "1"));
+static STRAND_ML: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_STRAND_ML").is_ok_and(|v| v == "1"));
 
 // CALLWGS_PRIOR12=x: prior of a genotype with two different alternative alleles het(a)·x instead
 // of het(a)·het(b) (GATK style); in tandem repeats both alleles of a true 1/2 are usually seen,
 // and het^2 folded them into 1/1 (HG003 chr20 6794936 CTT>C,CT: 1/2 lost to 2/2 by the prior alone)
-static PRIOR12: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_PRIOR12").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+static PRIOR12: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_PRIOR12").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
 
-static CONFLICT_SEQ: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CONFLICT_SEQ").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static CONFLICT_SEQ: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CONFLICT_SEQ").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
-static CLIP_TRIGGER: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_CLIP_TRIGGER").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static CLIP_TRIGGER: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CLIP_TRIGGER").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
-static MAX_DEPTH: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_MAX_DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+static MAX_DEPTH: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_MAX_DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
-static TRACT_JOIN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_TRACT_JOIN").is_ok_and(|v| v == "1"));
+static TRACT_JOIN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_TRACT_JOIN").is_ok_and(|v| v == "1"));
 
 /// How far a candidate pulls later candidates into its cluster: 40 bp past its end, and with
 /// CALLWGS_TRACT_JOIN=1 an indel also to the end of the repeat tract it sits in (two indels in one
@@ -1330,8 +1332,11 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             }
             let x = clips[i];
             if j + 1 - i >= *CLIP_TRIGGER as usize && x >= lo && x < hi && x >= off + p.flank as u64 && x + (p.flank as u64) < off + rf.len() as u64 {
-                let k = kpos.partition_point(|&y| y + 100 < x);
-                if k >= kpos.len() || kpos[k] > x + 100 {
+                // CALLWGS_CLIP_NEAR=d: free of candidates only within d bases instead of 100 (HG004
+                // chr20 16134624, 38-base insertion: 7 reads clipped there, SNV candidates 90 bp away)
+                let d = *CLIP_NEAR;
+                let k = kpos.partition_point(|&y| y + d < x);
+                if k >= kpos.len() || kpos[k] > x + d {
                     let b = rf[(x - off) as usize];
                     keys.push(Allele { pos: x, r#ref: vec![b], alt: vec![b] });
                     kpos.insert(k, x);
@@ -1397,7 +1402,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     (&r.seq[a..b], &r.qual[a..b])
                 })
                 .collect();
-            let dbg = std::env::var("CALLWGS_DEBUG_POS").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|d| d >= ws0 && d < we0);
+            let dbg = crate::cfg::var("CALLWGS_DEBUG_POS").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|d| d >= ws0 && d < we0);
             let t_a = std::time::Instant::now();
             let assembled = assemble::assemble(refw, &reads, if *ASM_KMORE { &assemble::MORE_K } else { &assemble::DEFAULT });
             prof::add(1, t_a.elapsed(), 1);
@@ -1735,11 +1740,11 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     v
                 })
                 .collect();
-            if std::env::var("CALLWGS_DEBUG_POS").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|d| site.iter().any(|&a| cl[a].pos + 1 == d)) {
+            if crate::cfg::var("CALLWGS_DEBUG_POS").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|d| site.iter().any(|&a| cl[a].pos + 1 == d)) {
                 eprintln!("site {:?}", site.iter().map(|&a| (cl[a].pos + 1, String::from_utf8_lossy(&cl[a].r#ref).into_owned(), String::from_utf8_lossy(&cl[a].alt).into_owned())).collect::<Vec<_>>());
                 eprintln!("cluster {:?} haps {:?}", cl.iter().map(|a| a.pos + 1).collect::<Vec<_>>(), haps);
                 for (r, v) in rds.iter().zip(&la) {
-                    if std::env::var("CALLWGS_DEBUG_ALL").is_ok() || v[1..].iter().any(|&x| x > v[0] + 0.2) {
+                    if crate::cfg::var("CALLWGS_DEBUG_ALL").is_ok() || v[1..].iter().any(|&x| x > v[0] + 0.2) {
                         eprintln!("{} flags={} start={} {:?}", String::from_utf8_lossy(&r.name), r.flags, r.start + 1, v.iter().map(|x| (x * 100.0).round() / 100.0).collect::<Vec<_>>());
                     }
                 }
@@ -1749,7 +1754,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             // indel allele there; otherwise a few slipped reads turn a homozygous indel into 0/1
             let all_indel = sigs.iter().all(|sg| sg.iter().all(|&e| cl[e].r#ref.len() != cl[e].alt.len()));
             let tract = site.iter().map(|&a| tract_len(rf, (cl[a].pos - off) as usize, cl[a].r#ref.len())).max().unwrap_or(0);
-            let cap = std::env::var("CALLWGS_STUTTER_CAP").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(p.stutter_cap);
+            let cap = crate::cfg::var("CALLWGS_STUTTER_CAP").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(p.stutter_cap);
             // used only to choose among the non-reference genotypes (0/1 or 1/1), never for calling
             // CALLWGS_GT_CAP: at SNV sites, a read argues at most this much (log10) against an allele
             // when choosing among the non-reference genotypes (a few reads of the other allele at a
@@ -1829,7 +1834,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     }
                     let one_sided = (sf == 0 && nf >= p.strand_other_min && sr >= p.strand_support_min)
                         || (sr == 0 && nr >= p.strand_other_min && sf >= p.strand_support_min);
-                    if std::env::var("CALLWGS_DEBUG_POS").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|d| site.iter().any(|&x| cl[x].pos + 1 == d)) {
+                    if crate::cfg::var("CALLWGS_DEBUG_POS").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|d| site.iter().any(|&x| cl[x].pos + 1 == d)) {
                         eprintln!("strand allele {a}: support f{sf} r{sr} against f{nf} r{nr}");
                     }
                     if one_sided && -10.0 * fisher(nf, nr, sf, sr).max(1e-300).log10() > p.strand_fs_two_alleles {
@@ -1863,7 +1868,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     }
                 }
             }
-            if std::env::var("CALLWGS_DEBUG_POS").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|d| site.iter().any(|&a| cl[a].pos + 1 == d)) {
+            if crate::cfg::var("CALLWGS_DEBUG_POS").ok().and_then(|v| v.parse::<u64>().ok()).is_some_and(|d| site.iter().any(|&a| cl[a].pos + 1 == d)) {
                 eprintln!("sigs {sigs:?} gts {gts:?} artifact {artifact:?}");
             }
             let qual = (-10.0 * (gts[0].2 - tot)).min(10000.0);
@@ -2015,7 +2020,21 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     filters.insert(0, "ML");
                 }
             }
-            let flip = GT_MODEL.as_ref().is_some_and(|m| fx.get(2).is_some_and(|&k| k < 1.5) && records.iter().all(|r| r.1.is_none()) && m.prob(&fx) < if bx == 0 { *GT_THR_HET } else { *GT_THR });
+            let mut flip = GT_MODEL.as_ref().is_some_and(|m| fx.get(2).is_some_and(|&k| k < 1.5) && records.iter().all(|r| r.1.is_none()) && m.prob(&fx) < if bx == 0 { *GT_THR_HET } else { *GT_THR });
+            // CALLWGS_FLIP_MARGIN=M: the model does not overturn a genotype that the uncapped read
+            // likelihoods (with priors) favour by more than M log10 over the other one (HG003 chr20:
+            // 1-base indels in homopolymers of 17-23, AD 16,8 / 9,18 / 9,14, 0/1 ahead by 13-22
+            // log10, were turned into 1/1)
+            // (indels only: for SNVs the model's flips against the likelihoods were right more often,
+            // SNV FN+FP HG003 431->446 with M=10)
+            if flip && *FLIP_MARGIN > 0.0 && by != 0 && records.iter().any(|r| r.0.r#ref.len() != r.0.alt.len()) {
+                let sc = |x: usize, y: usize| gts.iter().find(|g| g.0 == x && g.1 == y).map(|g| g.2);
+                if let (Some(h), Some(o)) = (sc(0, by), sc(by, by)) {
+                    if (h - o).abs() > *FLIP_MARGIN {
+                        flip = false;
+                    }
+                }
+            }
             let feat = if *FEATURES { feat } else { vec![] };
             for (allele, alts, gt) in records {
                 let gt = if flip { if gt == (0, 1) { (1, 1) } else if gt == (1, 1) { (0, 1) } else { gt } } else { gt };
