@@ -51,6 +51,7 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("f-variants", "{ $snv } SNVs und { $indel } kleine Indels ohne Filter ({ $filtered } weitere Datensätze verworfen, mit Grund in der VCF)", "{ $snv } SNVs and { $indel } small indels passed ({ $filtered } more records rejected, with the reason in the VCF)"),
     ("f-tstv", "Verhältnis Transitionen zu Transversionen (Ts/Tv): { $v }", "Ratio of transitions to transversions (Ts/Tv): { $v }"),
     ("f-hethom", "Verhältnis heterozygoter zu homozygoten SNVs: { $v }", "Ratio of heterozygous to homozygous SNVs: { $v }"),
+    ("f-unsure", "Davon unsicher (Kennzeichen UNSURE): { $snv } SNVs und { $indel } andere. Das Modell gibt ihnen weniger als 99,5 % für die Variante oder den Genotyp; vor jeder Verwendung prüfen.", "Of these unsure (flag UNSURE): { $snv } SNVs and { $indel } others. The model gives them less than 99.5 % for the variant or the genotype; check them before any use."),
     ("f-depth", "Mittlere Lesetiefe der Autosomen: { $v }x (ohne Duplikate, Mapping-Qualität ab 30)", "Mean read depth of the autosomes: { $v }x (without duplicates, mapping quality 30 or more)"),
     ("f-sex-XX", "Geschlechtschromosomen: XX (Tiefe X/Autosomen { $x }, Y/Autosomen { $y })", "Sex chromosomes: XX (depth X/autosomes { $x }, Y/autosomes { $y })"),
     ("f-sex-XY", "Geschlechtschromosomen: XY (Tiefe X/Autosomen { $x }, Y/Autosomen { $y })", "Sex chromosomes: XY (depth X/autosomes { $x }, Y/autosomes { $y })"),
@@ -201,6 +202,9 @@ pub fn build(prefix: &str) -> Result<Value, String> {
     let enough = u(&rep["snv"]["n"]) >= MIN_SNV;
     let src = |p: &str| json!({"file": file, "path": p});
     let mut findings = vec![json!({"id": "variants", "text": tx("f-variants", json!({"snv": num(&rep["snv"]["n"]), "indel": num(&rep["indel"]["n"]), "filtered": num(&rep["filtered"])})), "certainty": {"level": "certain"}, "source": src("snv")})];
+    if rep["unsure"].is_object() {
+        findings.push(json!({"id": "unsure", "text": tx("f-unsure", json!({"snv": num(&rep["unsure"]["snv"]), "indel": num(&rep["unsure"]["indel"])})), "certainty": {"level": "partial"}, "source": src("unsure")}));
+    }
     if let Some(d) = rep["depth"].as_f64() {
         findings.push(json!({"id": "depth", "text": tx("f-depth", json!({"v": d})), "certainty": {"level": "certain"}, "source": src("depth")}));
     }

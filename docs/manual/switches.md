@@ -28,6 +28,8 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_MIN_MAPQ` | 5 | smallest mapping quality of a read; before the models 3 it was 20 |
 | `CALLWGS_MODEL` | 3 | learned model that rejects false calls; `2`: the one before, `0`: none |
 | `CALLWGS_GT_MODEL` | 3 | learned model that checks the genotype; `2`: the one before, `0`: none |
+| `CALLWGS_DEPTH_MODEL` | 1 | samples below a mean depth of 37 are judged by models that also learned from halved reads, below 27 by them alone; `0`: the same models for every depth |
+| `CALLWGS_SURE` | 0.995 | passed calls below this probability get the flag `UNSURE`; `0`: no flag and no probabilities |
 | `CALLWGS_KEEP12` | 1 | `0`: the capped choice of the genotype may fold two different alleles into one, also where the full evidence favours two |
 | `CALLWGS_SW_BAND` | 32 | band of the haplotype alignment; falls back to the full matrix at its edge (same result) |
 | `CALLWGS_GCIO_BAM` | 1 | `0`: read BAM with noodles instead of gc-io (same result, slower) |

@@ -45,8 +45,20 @@ pub struct Call {
     pub gq: u32,
     pub ad: (u32, u32),
     pub dp: u32,
+    /// probabilities of the learned models: variant real, written genotype right (INFO PV, PG)
+    pub conf: Option<(f32, f32)>,
     /// features for a learned call model (CALLWGS_FEATURES=1), written as INFO FT
     pub feat: Vec<f32>,
+}
+
+/// CALLWGS_SURE=P: a call is unsure (INFO flag UNSURE) when the learned models give it less than P,
+/// for the variant or for the genotype; 0 writes neither the flag nor the probabilities
+static SURE: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SURE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+
+impl Call {
+    pub fn unsure(&self) -> bool {
+        self.conf.is_some_and(|(v, g)| v.min(g) < *SURE)
+    }
 }
 
 pub struct Params {
@@ -1258,6 +1270,43 @@ static MODEL: std::sync::LazyLock<Option<crate::gbdt::Model>> = std::sync::LazyL
         _ => None,
     }
 });
+/// CALLWGS_DEPTH_MODEL=1: with the models 3, samples of low depth are judged by models that learned
+/// from halved reads as well: from LOW_FULL (mean depth) down in full, from LOW_NONE up not at all,
+/// between them by the weighted mean of the log-odds. One model for all depths was worse at 39x
+/// (HG003 chr20 100 -> 154 wrong SNV decisions), the models 3 alone at 19x (347 -> 572)
+static LOW_MODEL: std::sync::LazyLock<Option<crate::gbdt::Model>> = std::sync::LazyLock::new(|| {
+    low("CALLWGS_MODEL").then(|| crate::gbdt::Model::from_text(include_str!("../models/real_v3_low.txt")).expect("models/real_v3_low.txt"))
+});
+static LOW_GT_MODEL: std::sync::LazyLock<Option<crate::gbdt::Model>> = std::sync::LazyLock::new(|| {
+    low("CALLWGS_GT_MODEL").then(|| crate::gbdt::Model::from_text(include_str!("../models/gt_v3_low.txt")).expect("models/gt_v3_low.txt"))
+});
+const LOW_FULL: f64 = 27.0;
+const LOW_NONE: f64 = 37.0;
+static LOW_WEIGHT: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+
+fn low(name: &str) -> bool {
+    crate::cfg::var("CALLWGS_DEPTH_MODEL").is_ok_and(|v| v == "1") && crate::cfg::var(name).as_deref() == Ok("3")
+}
+
+/// share of the models for low depth at the depth of a sample
+fn low_weight(depth: f64) -> f32 {
+    ((LOW_NONE - depth) / (LOW_NONE - LOW_FULL)).clamp(0.0, 1.0) as f32
+}
+
+/// the depth of the sample decides which models judge its calls; gives their share for low depth
+pub fn set_depth(depth: Option<f64>) -> f32 {
+    *LOW_WEIGHT.get_or_init(|| if low("CALLWGS_MODEL") || low("CALLWGS_GT_MODEL") { depth.map_or(0.0, low_weight) } else { 0.0 })
+}
+
+fn blend(m: &crate::gbdt::Model, low: &Option<crate::gbdt::Model>, x: &[f32]) -> f32 {
+    match (low, LOW_WEIGHT.get().copied().unwrap_or(0.0)) {
+        (Some(l), w) if w > 0.0 => {
+            let z = if w < 1.0 { (1.0 - w) * m.margin(x) } else { 0.0 } + w * l.margin(x);
+            1.0 / (1.0 + (-z).exp())
+        }
+        _ => m.prob(x),
+    }
+}
 static MODEL_THR: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_MODEL_THR").ok().and_then(|v| v.parse().ok()).unwrap_or(if crate::cfg::var("CALLWGS_MODEL").as_deref() != Ok("1") { 0.5 } else { 0.4 }));
 /// CALLWGS_GT_MODEL=1: a second model (same features, trained on the real HG002 sites, label
 /// "genotype right" from plain vcfeval) flips 0/1 and 1/1 of biallelic calls it doubts
@@ -2078,8 +2127,10 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             };
             // the models saw the features as written to the VCF, rounded to 4 decimals
             let fx: Vec<f32> = feat.iter().map(|x| format!("{x:.4}").parse().unwrap_or(f32::NAN)).collect();
-            if let Some(m) = &*MODEL {
-                if m.prob(&fx) >= *MODEL_THR {
+            let p_real = MODEL.as_ref().map(|m| blend(m, &LOW_MODEL, &fx));
+            let p_gt = GT_MODEL.as_ref().map(|m| blend(m, &LOW_GT_MODEL, &fx));
+            if let Some(p) = p_real {
+                if p >= *MODEL_THR {
                     filters.clear();
                 } else if extra_filter.is_some() && !*FEATURES {
                     continue;
@@ -2087,7 +2138,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     filters.insert(0, "ML");
                 }
             }
-            let mut flip = GT_MODEL.as_ref().is_some_and(|m| fx.get(2).is_some_and(|&k| k < 1.5) && records.iter().all(|r| r.1.is_none()) && m.prob(&fx) < if bx == 0 { *GT_THR_HET } else { *GT_THR });
+            let mut flip = p_gt.is_some_and(|p| fx.get(2).is_some_and(|&k| k < 1.5) && records.iter().all(|r| r.1.is_none()) && p < if bx == 0 { *GT_THR_HET } else { *GT_THR });
             // CALLWGS_FLIP_MARGIN=M: the model does not overturn a genotype that the uncapped read
             // likelihoods (with priors) favour by more than M log10 over the other one (HG003 chr20:
             // 1-base indels in homopolymers of 17-23, AD 16,8 / 9,18 / 9,14, 0/1 ahead by 13-22
@@ -2102,6 +2153,10 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     }
                 }
             }
+            let conf = match (p_real, p_gt) {
+                (Some(v), Some(g)) if *SURE > 0.0 => Some((v, if flip { 1.0 - g } else { g })),
+                _ => None,
+            };
             let feat = if *FEATURES { feat } else { vec![] };
             for (allele, alts, gt) in records {
                 let gt = if flip { if gt == (0, 1) { (1, 1) } else if gt == (1, 1) { (0, 1) } else { gt } } else { gt };
@@ -2118,6 +2173,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     filter: if filters.is_empty() { "PASS".into() } else { filters.join(";") },
                     fs,
                     sor: so,
+                    conf,
                     feat: feat.clone(),
                 });
             }
@@ -2146,6 +2202,11 @@ pub fn write_vcf_header(f: &mut dyn std::io::Write, sample: &str, contigs: &[(St
     }
     writeln!(f, "##INFO=<ID=FS,Number=1,Type=Float,Description=\"Phred-scaled Fisher exact test for strand bias\">")?;
     writeln!(f, "##INFO=<ID=SOR,Number=1,Type=Float,Description=\"Strand odds ratio (GATK)\">")?;
+    if *SURE > 0.0 && MODEL.is_some() && GT_MODEL.is_some() {
+        writeln!(f, "##INFO=<ID=PV,Number=1,Type=Float,Description=\"Probability of the learned model that the variant is real\">")?;
+        writeln!(f, "##INFO=<ID=PG,Number=1,Type=Float,Description=\"Probability of the learned model that the genotype is right, given a real variant\">")?;
+        writeln!(f, "##INFO=<ID=UNSURE,Number=0,Type=Flag,Description=\"PV or PG below {} (CALLWGS_SURE)\">", *SURE)?;
+    }
     writeln!(f, "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">")?;
     writeln!(f, "##FORMAT=<ID=AD,Number=R,Type=Integer,Description=\"Reads supporting REF and ALT (pair-HMM likelihood ratio > 0.2 log10)\">")?;
     writeln!(f, "##FORMAT=<ID=DP,Number=1,Type=Integer,Description=\"Reads overlapping the variant\">")?;
@@ -2166,8 +2227,10 @@ pub fn write_vcf_records(f: &mut dyn std::io::Write, calls: &[Call]) -> io::Resu
         };
         writeln!(
             f,
-            "{}\t{}\t.\t{}\t{}\t{:.2}\t{}\tFS={:.3};SOR={:.3}{}\tGT:AD:DP:GQ\t{}/{}:{}:{}:{}",
+            "{}\t{}\t.\t{}\t{}\t{:.2}\t{}\tFS={:.3};SOR={:.3}{}{}\tGT:AD:DP:GQ\t{}/{}:{}:{}:{}",
             c.chrom, c.allele.pos + 1, String::from_utf8_lossy(&c.allele.r#ref), alt, c.qual, c.filter, c.fs, c.sor,
+            // rounded down, so that a probability below the limit never reads as the limit
+            c.conf.map_or(String::new(), |(v, g)| format!(";PV={:.4};PG={:.4}{}", (v * 1e4).floor() / 1e4, (g * 1e4).floor() / 1e4, if c.unsure() { ";UNSURE" } else { "" })),
             if c.feat.is_empty() { String::new() } else { format!(";FT={}", c.feat.iter().map(|x| format!("{x:.4}")).collect::<Vec<_>>().join(",")) },
             c.gt.0, c.gt.1, ad, c.dp, c.gq
         )?;
@@ -2177,6 +2240,11 @@ pub fn write_vcf_records(f: &mut dyn std::io::Write, calls: &[Call]) -> io::Resu
 
 #[cfg(test)]
 mod stutter_tests {
+    #[test]
+    fn weight_of_the_models_for_low_depth() {
+        assert_eq!([15.0, 27.0, 32.0, 37.0, 60.0].map(super::low_weight), [1.0, 1.0, 0.5, 0.0, 0.0]);
+    }
+
     use super::tract_len;
 
     #[test]

@@ -42,6 +42,8 @@ pub struct Stats {
     /// two alleles that differ in kind, and substitutions of several bases
     other: Kind,
     multiallelic: u64,
+    /// passed, but marked UNSURE: SNVs, everything else
+    unsure: (u64, u64),
     ts: u64,
     tv: u64,
     lengths: BTreeMap<i64, u64>,
@@ -128,6 +130,13 @@ impl Stats {
         let het = c.gt.0 != c.gt.1;
         if alts.len() > 1 {
             self.multiallelic += 1;
+        }
+        if c.unsure() {
+            if alts.iter().all(|a| a.len() == 1 && r.len() == 1) {
+                self.unsure.0 += 1;
+            } else {
+                self.unsure.1 += 1;
+            }
         }
         let ct = self.contigs.entry(c.chrom.clone()).or_default();
         if het {
@@ -228,6 +237,7 @@ impl Stats {
             "deletion": self.del.json(),
             "other": self.other.json(),
             "multiallelic": self.multiallelic,
+            "unsure": {"snv": self.unsure.0, "indel": self.unsure.1},
             "ts": self.ts, "tv": self.tv, "ts_tv": ratio(self.ts, self.tv),
             "het_hom": ratio(self.snv.het, self.snv.hom),
             "indel_het_hom": ratio(self.indel.het, self.indel.hom),
@@ -288,7 +298,7 @@ mod tests {
     use crate::caller::Allele;
 
     fn call(r: &str, a: &str, a2: Option<&str>, gt: (u8, u8), filter: &str) -> Call {
-        Call { chrom: "chr1".into(), allele: Allele { pos: 9, r#ref: r.into(), alt: a.into() }, alt2: a2.map(|x| x.into()), filter: filter.into(), fs: 0.0, sor: 0.0, qual: 50.0, gt, gq: 45, ad: (10, 10), dp: 20, feat: vec![] }
+        Call { chrom: "chr1".into(), allele: Allele { pos: 9, r#ref: r.into(), alt: a.into() }, alt2: a2.map(|x| x.into()), filter: filter.into(), fs: 0.0, sor: 0.0, qual: 50.0, gt, gq: 45, ad: (10, 10), dp: 20, conf: None, feat: vec![] }
     }
 
     #[test]
@@ -304,6 +314,12 @@ mod tests {
             call("C", "T", Some("*"), (1, 2), "PASS"),
         ] {
             s.record(&c);
+        }
+        for (r, a, conf, filter) in [("A", "G", (0.9999, 0.98), "PASS"), ("A", "AT", (0.7, 0.9999), "PASS"), ("A", "G", (0.9999, 0.9999), "PASS"), ("A", "G", (0.2, 0.9999), "ML")] {
+            let mut t = Stats::new(&[("chr1".into(), 0, 1000)]);
+            t.record(&Call { conf: Some(conf), ..call(r, a, None, (0, 1), filter) });
+            let want = (filter == "PASS" && conf.0.min(conf.1) < 0.995) as u64;
+            assert_eq!(t.json()["unsure"], json!({"snv": if a.len() == 1 { want } else { 0 }, "indel": if a.len() == 1 { 0 } else { want }}));
         }
         let j = s.json();
         assert_eq!((j["records"].as_u64(), j["pass"].as_u64(), j["filters"]["ML"].as_u64()), (Some(7), Some(6), Some(1)));

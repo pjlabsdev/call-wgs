@@ -39,6 +39,11 @@ rtg vcfeval -b HG003_GRCh38_1_22_v4.2.1_benchmark.vcf.gz -c q.vcf.gz -t chr20.sd
 call-wgs-validate count --ga4gh ev/output.vcf.gz --tool call-wgs --sample HG003
 ```
 
+`results/depth_unsure_v421.tsv`: alle Aufrufe (`all`) und nur die ohne `UNSURE` (`sure`), bei voller Tiefe, mit 70 % und
+50 % der Reads (`samtools view --subsample 0.7 --subsample-seed 7`, `--subsample 0.5`) und auf chr14 bei 30x. HG003 und
+HG004 sind Prüfproben, chr14 von HG006 und HG007 war schon einmal gemessen: keine ungesehenen Zahlen.
+Für `sure` werden die Zeilen mit `UNSURE` vor vcfeval entfernt; was dann fehlt, zählt als FN.
+
 ### Gelernte Modelle (SNV und Indel)
 
 `models/real_v3.txt` (Variante echt oder falsch) und `models/gt_v3.txt` (Genotyp richtig oder falsch) sind je das Mittel
@@ -52,6 +57,9 @@ call-wgs-validate label --calls f.vcf.gz --tp-squash sq/tp.vcf.gz --fp-squash sq
 call-wgs-validate train --table t17.tsv,t18.tsv,... --target real --out A_real.txt      # B: --trees 600
 call-wgs-validate merge --models A_real.txt,B_real.txt --out models/real_v3.txt
 ```
+
+`models/real_v3_low.txt` und `models/gt_v3_low.txt` (geringe Tiefe) entstehen ebenso, je 300 Bäume, mit zusätzlichen
+Tabellen aus HG002 chr17 bis chr22 mit halbierten Reads in beiden Teilmodellen.
 
 ### Strukturvarianten
 
