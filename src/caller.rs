@@ -1437,6 +1437,8 @@ static PRIOR12: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cf
 
 static CONFLICT_SEQ: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CONFLICT_SEQ").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
+static STRAND_KEEP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_STRAND_KEEP").is_ok_and(|v| v == "1"));
+
 static CL_REST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CL_REST").is_ok_and(|v| v == "1"));
 
 static CLIP_TRIGGER: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CLIP_TRIGGER").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
@@ -1577,7 +1579,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
         if rest.is_some() {
             // next to an indel of the cluster they are mostly the same change seen by reads aligned
             // without it (HG003, HG006, HG007: 46 of 48 false ones there, 33 of 47 real ones not)
-            cl0.retain(|a| !calls[first..].iter().any(|c: &Call| (c.allele.r#ref.len() != c.allele.alt.len() || c.alt2.as_ref().is_some_and(|b| b.len() != c.allele.r#ref.len())) && c.allele.pos.abs_diff(a.pos) <= 60));
+            cl0.retain(|a| !calls[first..].iter().any(|c: &Call| c.filter != "Strand" && (c.allele.r#ref.len() != c.allele.alt.len() || c.alt2.as_ref().is_some_and(|b| b.len() != c.allele.r#ref.len())) && c.allele.pos.abs_diff(a.pos) <= 60));
             if cl0.is_empty() {
                 continue;
             }
@@ -1905,6 +1907,11 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             }
             if one_sided && -10.0 * fisher(nf, nr, sf, sr).max(1e-300).log10() > p.strand_fs && !(*STRAND_ML == 1 || *STRAND_ML == 2 && cl[i].r#ref.len() == cl[i].alt.len()) {
                 artifact[i] = true;
+                // CALLWGS_STRAND_KEEP=1: written as rejected (FILTER Strand) instead of vanishing;
+                // among them are real indels whose reads happen to be of one strand
+                if *STRAND_KEEP && !*FEATURES {
+                    calls.push(Call { chrom: chrom.to_string(), allele: cl[i].clone(), alt2: None, qual: 0.0, gt: (0, 1), gq: 0, ad: (nf + nr, sf + sr), dp: rds.len() as u32, filter: "Strand".into(), fs: art_score[i], sor: sor(nf, nr, sf, sr), conf: None, doubt: "", feat: vec![] });
+                }
             }
         }
         let usable_h: Vec<usize> = (0..haps.len()).filter(|&x| !haps[x].iter().any(|&i| artifact[i])).collect();
@@ -2321,7 +2328,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             }
         }
     }
-    calls.sort_by_key(|a| a.allele.pos);
+    calls.sort_by_key(|a| (a.allele.pos, a.filter == "Strand"));
     doubt_near(&mut calls);
     calls
 }
@@ -2352,6 +2359,9 @@ pub fn write_vcf_header(f: &mut dyn std::io::Write, sample: &str, contigs: &[(St
     }
     writeln!(f, "##FILTER=<ID=QD,Description=\"QUAL / alt reads < 2\">")?;
     writeln!(f, "##FILTER=<ID=FS,Description=\"FS > 60 (SNV) or > 200 (indel)\">")?;
+    if *STRAND_KEEP {
+        writeln!(f, "##FILTER=<ID=Strand,Description=\"only reads of one strand show the variant, many of the other do not; not genotyped (GT 0/1, GQ 0, QUAL 0)\">")?;
+    }
     if *FEATURES {
         writeln!(f, "##FILTER=<ID=LowQual,Description=\"QUAL below the call threshold (CALLWGS_FEATURES)\">")?;
         writeln!(f, "##FILTER=<ID=RefCall,Description=\"best genotype 0/0, best non-reference genotype shown (CALLWGS_FEATURES)\">")?;

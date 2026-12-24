@@ -523,7 +523,8 @@ impl SortOut {
             }
         }
         self.pending.extend(calls);
-        self.pending.sort_by_key(|c| c.allele.pos);
+        // a record rejected for its strand comes last, so that a call of the same variant wins
+        self.pending.sort_by_key(|c| (c.allele.pos, c.filter == "Strand"));
         if self.dedup {
             let mut seen: Vec<(u64, Vec<u8>, Vec<u8>, Option<Vec<u8>>)> = vec![];
             self.pending.retain(|c| {

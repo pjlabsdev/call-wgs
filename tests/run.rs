@@ -12,6 +12,8 @@ const LEN: usize = 40_000;
 const SNV: usize = 10_000;
 const DEL: usize = 20_000;
 const INS: usize = 30_000;
+/// a deletion of 2 bases that only the forward reads show
+const ONE: usize = 35_000;
 /// more heterozygous SNVs in one cluster than it takes as candidates (CALLWGS_CL_REST)
 const DENSE: [usize; 8] = [15_000, 15_007, 15_015, 15_021, 15_030, 15_038, 15_044, 15_053];
 
@@ -33,6 +35,7 @@ fn data(name: &str) -> PathBuf {
     seq[SNV] = b'A';
     DENSE.iter().for_each(|&p| seq[p] = b'A');
     seq[DEL..DEL + 5].copy_from_slice(b"GACTG");
+    seq[ONE..ONE + 4].copy_from_slice(b"GACT");
     seq[INS..INS + 2].copy_from_slice(b"GC");
     let mut fa = String::from(">chr1\n");
     for l in seq.chunks(60) {
@@ -54,6 +57,9 @@ fn data(name: &str) -> PathBuf {
                 if p == DEL + 1 && b.len() < 100 {
                     cig.push(format!("{run}M3D"));
                     (run, p) = (0, p + 3);
+                } else if p == ONE + 1 && k == 0 && b.len() < 100 {
+                    cig.push(format!("{run}M2D"));
+                    (run, p) = (0, p + 2);
                 } else if p == INS + 1 && hap == 1 && b.len() < 95 {
                     cig.push(format!("{run}M4I"));
                     b.extend_from_slice(b"TTAA");
@@ -114,6 +120,9 @@ fn finds_the_variants_and_writes_all_files() {
     want.extend(DENSE.iter().map(|p| format!("{} A G 0/1", p + 1)));
     want.extend([format!("{} GACT G 1/1", DEL + 1), format!("{} G GTTAA 0/1", INS + 1)]);
     assert_eq!(short, want);
+    // rejected, but not lost
+    let one: Vec<&String> = rec.iter().filter(|l| l.contains("\tStrand\t")).collect();
+    assert!(one.len() == 1 && one[0].starts_with(&format!("chr1\t{}\t.\tGAC\tG\t", ONE + 1)), "{one:?}");
     let mut gz = vec![];
     std::io::Read::read_to_end(&mut noodles::bgzf::io::Reader::new(std::fs::File::open(d.join("a.vcf.gz")).unwrap()), &mut gz).unwrap();
     assert_eq!(records(&String::from_utf8(gz).unwrap()), rec);
