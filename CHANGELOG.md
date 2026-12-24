@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+- `CALLWGS_DOWNSAMPLE=200`: a window with more than twice this mean depth is called from a random part of its read pairs (whole pairs, chosen by name, so the allele shares stay as they are). chrM of HG002 (35x genome): 36.7 -> 2.7 s, 21 -> 15 variants; the false heterozygous ones are gone (chrM:539 T>A, 2 % of the reads, was called 0/1). chr20 of HG003 stays byte-identical. Depth and read counts in PREFIX.json still come from all reads.
+- `progress` events of the run log carry `"unit": "bases"`.
 - **Output for Genome 4.** `call-wgs call` writes, next to the VCF, `PREFIX.json` (`genome.call.v1`: SNVs, indels, Ts/Tv, het/hom, depth, sex chromosomes, counts per chromosome), `PREFIX.report.json` (`genome.report.v1`), `PREFIX.html` (German and English, tabs Result and Details) and the run log `PREFIX.log.jsonl`/`.log.txt` (`genome.log.v1`). Stable error codes CW-E001 to CW-E099; exit code 1, or 2 for a wrong command line. New commands `html`, `report`, `diag`, `mcp`; manual in `docs/manual`. `call-wgs-validate count` counts TP, FN and FP from vcfeval.
 - **The measured settings are the defaults** (`src/cfg.rs`); before, all of them had to be set as variables. chr20 of HG003 and HG004 is byte-identical to the measured state. `CALLWGS_DEFAULTS=0` gives the bare method of before. `--chunk` defaults to 250000 as in the measurements (500000 gives the same records on chr20 of HG003).
 - `--region` may be repeated in any order; overlapping regions are joined. An empty or unknown region, a missing index and a reference that does not fit end with a code instead of a panic or an empty VCF.

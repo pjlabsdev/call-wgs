@@ -1,6 +1,8 @@
 name: CI
 on:
+  # a branch with a pull request is checked once, by the pull request
   push:
+    branches: [main]
   pull_request:
 jobs:
   test:

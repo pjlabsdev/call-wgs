@@ -392,9 +392,13 @@ fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], build:
                         let fe = (e + p.window_margin + 200).min(seq.len() as u64);
                         let mut raw = vec![];
                         let t_f = Instant::now();
-                        rd.fetch(chrom, fs, fe, &mut |r| raw.push(r))?;
+                        let mut thin = reads::Thin::new(fe - fs);
+                        let mut cov = stats::chunk(&seq, s, e, stats::par(build, chrom));
+                        rd.fetch(chrom, fs, fe, &mut |r| {
+                            stats::read(&mut cov, &r, s, e);
+                            thin.push(&mut raw, r)
+                        })?;
                         caller::prof::add(4, t_f.elapsed(), raw.len() as u64);
-                        let cov = stats::chunk(&raw, &seq, s, e, stats::par(build, chrom));
                         let rds = caller::prepare_reads(raw, p);
                         let lo = rds.iter().map(|r| r.start).min().unwrap_or(fs).min(fs).saturating_sub(pad);
                         let hi = (rds.iter().map(|r| r.end).max().unwrap_or(fe).max(fe) + pad).min(seq.len() as u64);

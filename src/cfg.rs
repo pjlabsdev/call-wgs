@@ -33,6 +33,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("CALLWGS_PRIOR12_SUP", "3"),
     ("CALLWGS_FLIP_MARGIN", "10"),
     ("CALLWGS_CLIP_NEAR", "5"),
+    ("CALLWGS_DOWNSAMPLE", "200"),
 ];
 
 /// value of a switch: the environment first, then the measured default

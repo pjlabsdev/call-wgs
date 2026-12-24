@@ -24,6 +24,7 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_HMM8` | 1 | `0`: one haplotype at a time (same result, slower) |
 | `CALLWGS_BAND` | 16 | half width of the pair-HMM band |
 | `CALLWGS_MAX_DEPTH` | 100 | most reads used per cluster |
+| `CALLWGS_DOWNSAMPLE` | 200 | a chunk with more than twice this mean depth (chrM) is called from a random part of its pairs, about this depth |
 | `CALLWGS_MODEL` | 2 | learned model that rejects false calls; `0`: none |
 | `CALLWGS_GT_MODEL` | 2 | learned model that checks the genotype; `0`: none |
 | `CALLWGS_KEEP12` | 1 | `0`: the capped choice of the genotype may fold two different alleles into one, also where the full evidence favours two |

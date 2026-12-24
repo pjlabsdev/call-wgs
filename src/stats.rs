@@ -264,17 +264,22 @@ pub fn par(build: &str, contig: &str) -> &'static [(u64, u64)] {
 
 /// reference bases and read depth of one chunk `s..e`; a chunk that touches a pseudoautosomal
 /// region gives no depth
-pub fn chunk(reads: &[crate::reads::Read], seq: &[u8], s: u64, e: u64, par: &[(u64, u64)]) -> Contig {
+pub fn chunk(seq: &[u8], s: u64, e: u64, par: &[(u64, u64)]) -> Contig {
     let callable = seq[s as usize..e as usize].iter().filter(|b| **b != b'N').count() as u64;
     let mut c = Contig { callable, ..Contig::default() };
-    c.reads = reads.iter().filter(|r| r.start >= s && r.start < e && r.flags & 0x904 == 0).count() as u64;
-    if par.iter().any(|p| s < p.1 && p.0 < e) {
-        return c;
+    if !par.iter().any(|p| s < p.1 && p.0 < e) {
+        c.cov_bases = callable;
     }
-    c.cov_bases = callable;
-    // secondary, supplementary, unmapped, failed and duplicate records do not count
-    c.cov_sum = reads.iter().filter(|r| r.flags & 0xF04 == 0 && r.mapq >= 30).map(|r| r.end.min(e).saturating_sub(r.start.max(s))).sum();
     c
+}
+
+/// counts one read of the chunk, before any thinning
+pub fn read(c: &mut Contig, r: &crate::reads::Read, s: u64, e: u64) {
+    c.reads += (r.start >= s && r.start < e && r.flags & 0x904 == 0) as u64;
+    // secondary, supplementary, unmapped, failed and duplicate records do not count
+    if c.cov_bases > 0 && r.flags & 0xF04 == 0 && r.mapq >= 30 {
+        c.cov_sum += r.end.min(e).saturating_sub(r.start.max(s));
+    }
 }
 
 #[cfg(test)]
