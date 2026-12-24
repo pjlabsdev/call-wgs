@@ -39,12 +39,15 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_SV_MIN` | 0.6 | `sv`: smallest probability of the learned model for PASS |
 | `CALLWGS_SV_WIDE` | 1 | `sv`: `0`: the other end is only looked for within 20,000 bases, not at the places the pairs point to |
 | `CALLWGS_SV_CROWD` | 12 | `sv`: more calls than this within 50,000 bases on either side get the filter Crowded; `0`: no such filter |
+| `CALLWGS_SV_SPAN` | 1 | `sv`: `0`: no search for variants that lie inside single reads |
+| `CALLWGS_SV_SPLIT` | 1 | `sv`: `0`: a replaced stretch counts only with its change of length |
 | `CALLWGS_SV_MODEL`, `CALLWGS_SV_GT_MODEL` | 1 | `sv`: learned models for real or false and for the genotype; `0`: none, or a file |
 | `CALLWGS_CNV_SWITCH` | 20 | `cnv`: cost of leaving the normal copy number (natural logarithm); lower finds more and more false ones |
 | `CALLWGS_CNV_MIN_LEN` | 2000 | `cnv`: shorter segments get the filter Short |
 | `CALLWGS_CNV_UNCLEAR` | 0.05 | `cnv`: segments with a larger fraction of reads below mapping quality 20 get the filter Repeats |
 | `CALLWGS_CNV_REPEAT_QUAL` | 600 | `cnv`: a duplication with many unclear reads passes from this quality on |
 | `CALLWGS_CNV_JOIN` | 1 | `cnv`: pieces of a duplication are joined when the gap is at most this part of the shorter one |
+| `CALLWGS_CNV_EMPTY` | 1000000 | `cnv`: from this length on a stretch without reads gets the filter NoReads instead of being a deletion |
 | `CALLWGS_CNV_COUNTS` | off | `cnv`: read the counts from a text file (contig, window of 100 bases, clear, unclear) instead of the alignments |
 | `CALLWGS_DEFAULTS` | on | `0`: start from the bare method of brca12-wgs 2.0; only variables that are set count |
 | `CALLWGS_SORT_OUT` | on | `0` (with `CALLWGS_DEDUP=0`): records in the order of the work units, as before |

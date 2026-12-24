@@ -12,6 +12,8 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("title", "Kopienzahlen aus der Lesetiefe", "Copy numbers from the read depth"),
     ("ruo", "Nur für Forschung (RUO). Kein Medizinprodukt. Diese Seite zeigt Bereiche mit abweichender Kopienzahl; was ein einzelner bedeutet, sagt erst die Annotation, und jede medizinische Entscheidung braucht ärztliche Beratung und ein zweites Verfahren.", "Research use only (RUO). Not a medical device. This page shows regions with a different copy number; what a single one means needs annotation, and every medical decision needs professional advice and a second method."),
     ("f-variants", "{ $del } Deletionen ({ $delb } Basen) und { $dup } Duplikationen ({ $dupb } Basen) ab 2 000 Basen ({ $filtered } weitere Abschnitte verworfen, mit Grund in der VCF)", "{ $del } deletions ({ $delb } bases) and { $dup } duplications ({ $dupb } bases) of 2,000 bases or more ({ $filtered } more segments rejected, with the reason in the VCF)"),
+    ("f-dup", "Die Duplikationen sind unsicher: An der Vergleichsprobe HG002 waren zwei von drei gemeldeten nicht bestätigt", "The duplications are uncertain: in the reference sample HG002 two of three reported ones were not confirmed"),
+    ("f-absent", "Ohne Reads in dieser Datei, deshalb ohne Aussage: { $contigs }", "Without reads in this file, therefore without a statement: { $contigs }"),
     ("f-sex", "Kopien der Geschlechtschromosomen: X { $x }, Y { $y }", "Copies of the sex chromosomes: X { $x }, Y { $y }"),
     ("f-large", "Größter Bereich mit abweichender Kopienzahl: { $contig }, { $len } Basen, Kopienzahl { $copies }", "Largest region with a different copy number: { $contig }, { $len } bases, copy number { $copies }"),
     ("t-longest", "Die längsten Bereiche", "The longest regions"),
@@ -33,6 +35,8 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("q-reads-req", "ab 60 (etwa 20x bei 150 Basen je Read); geprüft wurde mit etwa 117", "60 or more (about 20x with reads of 150 bases); validated with about 117"),
     ("q-noise", "Streuung benachbarter Abschnitte", "Spread of neighbouring bins"),
     ("q-noise-req", "höchstens 0,20; darüber werden kleine Bereiche unsicher", "0.20 at most; above, small regions become unsure"),
+    ("q-empty", "Abschnitte ohne Reads (Prozent)", "Bins without reads (percent)"),
+    ("q-empty-req", "höchstens 5; darüber enthält die Datei nur einen Teil des Genoms (Ausschnitt, Exom, Panel)", "5 at most; above, the file holds only a part of the genome (extract, exome, panel)"),
     ("m-count", "Jeder Mensch trägt Bereiche mit anderer Kopienzahl, die meisten in Wiederholungen und ohne bekannte Wirkung. Die Zahl selbst ist kein Befund.", "Everybody carries regions with a different copy number, most of them in repeats and without a known effect. The number itself is not a finding."),
     ("m-confirm", "Ein Bereich, der für eine Frage wichtig ist, sollte mit einem zweiten Verfahren bestätigt werden (Array, MLPA, qPCR oder lange Reads).", "A region that matters for a question should be confirmed with a second method (array, MLPA, qPCR or long reads)."),
     ("method-text", "Gezählt wird, wie viele Reads in Abschnitten von 500 Basen beginnen. Die Zählung wird um den Einfluss des GC-Gehalts bereinigt und mit den Autosomen verglichen. Ein Hidden-Markov-Modell mit den Kopienzahlen 0 bis 6 teilt jedes Chromosom in Bereiche, deren Enden auf 100 Basen verfeinert werden. Abschnitte mit unbekannten Basen zählen nicht, solche mit vielen uneindeutigen Reads nur für Duplikationen.", "Counted is how many reads start in bins of 500 bases. The count is corrected for the GC content and compared with the autosomes. A hidden Markov model with the copy numbers 0 to 6 splits every chromosome into regions, whose ends are refined to 100 bases. Bins with unknown bases do not count, those with many ambiguous reads only for duplications."),
@@ -43,11 +47,12 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("limit-dup", "Duplikationen werden mit dieser Methode nur zum kleinen Teil gefunden, und die meisten angezeigten stehen nicht in der Wahrheit. Steht die zusätzliche Kopie an einem anderen Ort im Genom, zeigt call-wgs die Stelle des Originals.", "Only a small part of the duplications is found with this method, and most of those shown are not in the truth. When the additional copy lies elsewhere in the genome, call-wgs shows the place of the original."),
     ("limit-ends", "Die Enden sind auf etwa 100 bis 500 Basen genau. Die genauen Bruchpunkte zeigt call-wgs sv, wo Reads sie überspannen.", "The ends are accurate to about 100 to 500 bases. call-wgs sv shows the exact breakpoints where reads cross them."),
     ("limit-mosaic", "Veränderungen in nur einem Teil der Zellen (Mosaik, Tumor) werden nicht gesucht.", "Changes in only a part of the cells (mosaic, tumour) are not looked for."),
-    ("limit-low-depth", "Es gibt weniger Reads oder mehr Streuung als im geprüften Bereich; kleine Bereiche können fehlen oder falsch sein.", "There are fewer reads or more spread than in the validated range; small regions may be missing or wrong."),
+    ("limit-low-depth", "Es gibt weniger Reads, mehr Streuung oder mehr Abschnitte ohne Reads als im geprüften Bereich; kleine Bereiche können fehlen oder falsch sein.", "There are fewer reads, more spread or more bins without reads than in the validated range; small regions may be missing or wrong."),
 ];
 
 const MIN_READS: f64 = 60.0;
 const MAX_NOISE: f64 = 0.2;
+const MAX_EMPTY: f64 = 0.05;
 pub const KINDS: [&str; 2] = ["deletion", "duplication"];
 
 /// findings, results, quality and the other fields that differ from the part of `call`
@@ -59,6 +64,13 @@ pub fn fields(rep: &Value, file: &str) -> Vec<(&'static str, Value)> {
     let empty = vec![];
     let longest = rep["longest"].as_array().unwrap_or(&empty);
     let mut findings = vec![json!({"id": "variants", "text": tx("f-variants", json!({"del": num(&rep["deletion"]["n"]), "delb": num(&rep["deletion"]["bases"]), "dup": num(&rep["duplication"]["n"]), "dupb": num(&rep["duplication"]["bases"]), "filtered": num(&rep["filtered"])})), "certainty": {"level": "partial"}, "source": src("pass")})];
+    if rep["duplication"]["n"].as_u64().unwrap_or(0) > 0 {
+        findings.push(json!({"id": "dup", "text": k("f-dup"), "certainty": {"level": "partial"}, "source": src("duplication")}));
+    }
+    let absent: Vec<&str> = rep["contigs_without_reads"].as_array().unwrap_or(&empty).iter().filter_map(|x| x.as_str()).collect();
+    if !absent.is_empty() {
+        findings.push(json!({"id": "absent", "text": tx("f-absent", json!({"contigs": absent.join(", ")})), "certainty": {"level": "certain"}, "source": src("contigs_without_reads")}));
+    }
     if let Some(x) = longest.first() {
         findings.push(json!({"id": "large", "text": tx("f-large", json!({"contig": x["contig"], "len": num(&x["length"]), "copies": x["copies"]})), "certainty": {"level": "partial"}, "source": src("longest")}));
     }
@@ -79,6 +91,10 @@ pub fn fields(rep: &Value, file: &str) -> Vec<(&'static str, Value)> {
         json!({"id": "reads", "label": k("q-reads"), "value": rep["reads_per_bin"], "ok": reads.map(|d| d >= MIN_READS), "requirement": k("q-reads-req")}),
         json!({"id": "noise", "label": k("q-noise"), "value": rep["noise"], "ok": noise.map(|d| d <= MAX_NOISE), "requirement": k("q-noise-req")}),
     ];
+    let mut quality = quality;
+    if let Some(e) = rep["without_reads"].as_f64() {
+        quality.push(json!({"id": "empty", "label": k("q-empty"), "value": (e * 1000.0).round() / 10.0, "ok": e <= MAX_EMPTY, "requirement": k("q-empty-req")}));
+    }
     let ok = quality.iter().all(|q| q["ok"].as_bool() != Some(false));
     let mut validation: Vec<Value> = VALIDATION.iter().map(|v| json!({"id": format!("{}-{}", v.0, v.1), "text": tx("val", json!({"tool": v.0, "kind": k(&format!("k-{}", v.1)), "tp": v.2, "fp": v.3, "fn": v.4})), "source": "validation/results/cnv_hg002.tsv"})).collect();
     validation.push(json!({"id": "note", "text": k("val-note")}));

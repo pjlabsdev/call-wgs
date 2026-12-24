@@ -24,17 +24,18 @@ A 30x genome takes about 20 minutes and 3 GB of memory on a MacBook with 10 core
 
 ### Structural variants
 
-HG002 at 35x, chr15, 16, 21 and 22, variants of 50 bases or more against the T2T-Q100 truth v0.9,
+HG002 at 35x, chr12, 13 and 14, variants of 50 bases or more against the T2T-Q100 truth v0.9,
 compared with truvari (sequence similarity of 70 % or more):
 
 | Program | Real ones found | False | Missed |
 |---|---|---|---|
-| call-wgs | 730 | 131 | 2140 |
-| Manta 1.6 | 524 | 119 | 2346 |
-| Delly 2.8 | 239 | 103 | 2631 |
+| call-wgs | 999 | 196 | 2190 |
+| Manta 1.6 | 710 | 131 | 2479 |
+| Delly 2.8 | 359 | 124 | 2830 |
 
 All three had the same reads: those of the chromosome and their mates on other chromosomes.
-Most of the truth lies in tandem repeats or is longer than a read, where short reads show little. The
+The genotype was right in 89 % of the calls (Manta 85 %, Delly 94 %). These chromosomes were measured
+once, after all settings were fixed. Most of the truth lies in tandem repeats or is longer than a read, where short reads show little. The
 models were trained on other chromosomes of the same sample; an unseen sample is not measured yet.
 
 ### Copy numbers

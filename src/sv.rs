@@ -469,6 +469,8 @@ struct Cand {
     n: u32,
     gaps: u32,
     sides: u8,
+    /// reads that reach over the whole variant
+    span: u32,
 }
 
 /// joined contig to variant; everything is moved to its leftmost place
@@ -510,6 +512,32 @@ fn variant(j: &Join, rf: &[u8], off: u64) -> Option<(Kind, u64, u64, Vec<u8>)> {
         s -= 1;
     }
     Some((if j.ins.len() * 5 < seq.len() { Kind::Dup } else { Kind::Ins }, s, s, seq))
+}
+
+/// CALLWGS_SV_SPLIT=0: a replaced stretch counts only with its change of length
+static SPLIT: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SV_SPLIT").map_or(true, |v| v != "0"));
+
+/// MIN_LEN bases or more replaced by MIN_LEN or more that do not resemble them, a small inversion for
+/// example: written as a deletion and an insertion at one place, as the truth sets do
+fn replaced(k: Kind, s: u64, e: u64, ins: &[u8], old: &[u8]) -> bool {
+    *SPLIT && matches!(k, Kind::Del | Kind::Ins) && {
+        // both long enough, or a change of length too small to be one variant
+        let (o, n) = ((e.max(s) - s) as usize, ins.len());
+        o.min(n) >= MIN_LEN || o.max(n) >= MIN_LEN && o.min(n) >= 20 && o.abs_diff(n) < MIN_LEN
+    } && ins.len() <= 2000 && old.len() <= 2000 && {
+        // edit distance: differences between similar sequences are single small variants
+        let mut row: Vec<u32> = (0..=ins.len() as u32).collect();
+        for (i, a) in old.iter().enumerate() {
+            let mut diag = row[0];
+            row[0] = i as u32 + 1;
+            for (j, b) in ins.iter().enumerate() {
+                let x = (diag + (a != b) as u32).min(row[j] + 1).min(row[j + 1] + 1);
+                diag = std::mem::replace(&mut row[j + 1], x);
+            }
+        }
+        let (d, a, b) = (row[ins.len()] as usize, old.len(), ins.len());
+        (d - a.abs_diff(b)) * 4 >= a.min(b)
+    }
 }
 
 fn size(k: Kind, s: u64, e: u64, ins: &[u8]) -> usize {
@@ -564,6 +592,94 @@ fn clusters(v: &[&Read]) -> Vec<(u64, u64)> {
     out.sort_by_key(|x| std::cmp::Reverse(x.2));
     out.truncate(2);
     out.into_iter().map(|x| (x.0, x.1)).collect()
+}
+
+/// CALLWGS_SV_SPAN=0: no search for single reads that reach over a whole variant
+static SPAN: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SV_SPAN").map_or(true, |v| v != "0"));
+
+/// Variants that lie inside single reads. In short tandem repeats the aligner scatters such a read
+/// over many small gaps or clips it, and a contig cannot be extended through the copies; but both
+/// ends of the read fit the reference in one place each, and the distance of the two places is
+/// the change of length.
+fn spanning(reads: &[Read], seq: &[u8], s: u64, e: u64) -> Vec<Cand> {
+    // anchors: k-mers that occur once within SIDE bases around the tile
+    const A: usize = 14;
+    const TILE: u64 = 1000;
+    const SIDE: usize = 1000;
+    let code = |s: &[u8]| s.iter().try_fold(0u32, |a, b| Some(a << 2 | match b { b'A' => 0, b'C' => 1, b'G' => 2, b'T' => 3, _ => return None }));
+    let mut found: HashMap<(Kind, u64, u64, Vec<u8>), (u32, usize, usize), Fx> = HashMap::default();
+    let (mut tile, mut idx, mut lo) = (u64::MAX, vec![], 0usize);
+    for r in reads {
+        if r.flags & 0xF04 != 0 || r.qual.is_empty() || r.end < s || r.start >= e {
+            continue;
+        }
+        let odd: u32 = r.cigar.iter().map(|(op, l)| match op { Op::SoftClip if *l >= MIN_CLIP => *l, Op::Ins | Op::Del => *l, _ => 0 }).sum();
+        if odd < 20 {
+            continue;
+        }
+        let n = r.seq.len();
+        if n < 80 {
+            continue;
+        }
+        if r.start / TILE != tile {
+            tile = r.start / TILE;
+            lo = ((tile * TILE) as usize).saturating_sub(SIDE);
+            let hi = ((tile * TILE + TILE) as usize + SIDE + 200).min(seq.len());
+            idx = seq[lo..hi].windows(A).enumerate().filter_map(|(i, w)| Some((code(w)?, (lo + i) as u32))).collect();
+            idx.sort_unstable();
+        }
+        let once = |k: u32| {
+            let i = idx.partition_point(|x: &(u32, u32)| x.0 < k);
+            (idx.get(i)?.0 == k && idx.get(i + 1).is_none_or(|x| x.0 != k)).then(|| idx[i].1 as i64)
+        };
+        // the outermost anchors must reach the end of the read without a gap
+        let agree = |d: i64, back: bool| -> usize {
+            let (mut last, mut run, mut mm) = (0, 8, 0);
+            for i in 0..n {
+                let q = if back { n - 1 - i } else { i };
+                let p = d + q as i64;
+                if p < 0 || p as usize >= seq.len() {
+                    break;
+                }
+                if r.seq[q] == seq[p as usize] {
+                    run += 1;
+                    if run >= 8 {
+                        last = i + 1;
+                    }
+                } else {
+                    run = 0;
+                    mm += 1;
+                    if mm > 1 + last / 40 {
+                        break;
+                    }
+                }
+            }
+            last
+        };
+        let half = n - A;
+        let Some((dl, la)) = (0..=half).step_by(2).take(30).find_map(|i| Some(once(code(&r.seq[i..i + A])?)? - i as i64).map(|d| (d, agree(d, false))).filter(|x| x.1 >= i + A)) else { continue };
+        let Some((dr, lr)) = (0..=half).step_by(2).take(30).find_map(|i| Some(once(code(&r.seq[n - A - i..n - i])?)? - (n - A - i) as i64).map(|d| (d, agree(d, true))).filter(|x| x.1 >= i + A)) else { continue };
+        if dl.abs_diff(dr) < MIN_LEN as u64 / 2 && la + lr + MIN_LEN > n || la < 16 || lr < 16 {
+            continue;
+        }
+        let a = dl + la as i64;
+        let cs = (n - lr).max(la).max((a - dr).max(0) as usize);
+        let b = dr + cs as i64;
+        if cs + 8 > n || a < lo as i64 + 1 || b as usize >= seq.len() || r.seq[la..cs].contains(&b'N') {
+            continue;
+        }
+        let from = (a as usize).saturating_sub(2000);
+        let j = Join { a: a as u64, b: b as u64, ins: r.seq[la..cs].to_vec(), hom: (la + lr).saturating_sub(n), far: la.min(n - cs), depth: 0 };
+        let Some((kind, x, y, ins)) = variant(&j, &seq[from..(b as usize + 1).max(a as usize + 1)], from as u64) else { continue };
+        if x < s || x >= e || size(kind, x, y, &ins) < MIN_LEN && !(y > x && replaced(kind, x, y, &ins, &seq[x as usize..y as usize])) {
+            continue;
+        }
+        let v = found.entry((kind, x, y, ins)).or_default();
+        *v = (v.0 + 1, v.1.max(j.hom), v.2.max(j.far));
+    }
+    let mut out: Vec<Cand> = found.into_iter().filter(|(_, v)| v.0 >= 2).map(|((kind, start, end, ins), v)| Cand { kind, start, end, ins, hom: v.1, far: v.2, depth: v.0 as u16, n: 0, gaps: 0, sides: 0, span: v.0 }).collect();
+    out.sort_by(|a, b| (a.start, a.end, &a.ins).cmp(&(b.start, b.end, &b.ins)));
+    out
 }
 
 /// hands on the reads of a place elsewhere in the genome: contig number, start, end
@@ -708,7 +824,7 @@ pub fn chunk(reads: &[Read], seq: &[u8], chrom: &str, s: u64, e: u64, lib: &Libr
             }
         };
         let Some((kind, a, b, ins)) = found else { continue };
-        if size(kind, a, b, &ins) < MIN_LEN {
+        if size(kind, a, b, &ins) < MIN_LEN && !(b > a && replaced(kind, a, b, &ins, &seq[a as usize..b as usize])) {
             continue;
         }
         // the two sides of an inversion are placed a few bases apart when its ends resemble each other
@@ -721,11 +837,41 @@ pub fn chunk(reads: &[Read], seq: &[u8], chrom: &str, s: u64, e: u64, lib: &Libr
                 c.depth = c.depth.max(j.depth);
                 c.far = c.far.max(j.far);
             }
-            None => cands.push(Cand { kind, start: a, end: b, ins, hom: j.hom, far: j.far, depth: j.depth, n: h.n, gaps: h.gaps, sides: 1 << left as u8 }),
+            None => cands.push(Cand { kind, start: a, end: b, ins, hom: j.hom, far: j.far, depth: j.depth, n: h.n, gaps: h.gaps, sides: 1 << left as u8, span: 0 }),
+        }
+    }
+    if *SPAN {
+        for c in spanning(reads, seq, s, e) {
+            match cands.iter_mut().find(|x| x.kind == c.kind && x.start == c.start && x.end == c.end && x.ins == c.ins) {
+                Some(x) => x.span = c.span,
+                None => cands.push(c),
+            }
         }
     }
     let tid = reads.first().map_or(0, |r| r.tid);
     let mut out: Vec<Sv> = cands.iter().filter_map(|c| genotype(c, &near, &mut |a, b, f| remote(tid, a, b, f), seq, chrom, lib)).collect();
+    if *SPLIT {
+        for i in 0..out.len() {
+            let v = &out[i];
+            if !matches!(v.kind, Kind::Del | Kind::Ins) || v.end <= v.start || !replaced(v.kind, v.start, v.end, &v.ins, &seq[v.start as usize..v.end as usize]) {
+                continue;
+            }
+            let (mut del, mut ins) = (v.clone(), v.clone());
+            (del.kind, del.len, del.ins) = (Kind::Del, (v.end - v.start) as usize, vec![]);
+            (ins.kind, ins.len, ins.end) = (Kind::Ins, v.ins.len(), v.start);
+            for x in [&mut del, &mut ins] {
+                x.feat[0] = (x.len as f32).ln();
+                x.feat[1] = x.kind as u8 as f32;
+            }
+            // the shorter part may be no structural variant of its own
+            if ins.len >= MIN_LEN && del.len >= MIN_LEN {
+                out.push(ins);
+                out[i] = del;
+            } else {
+                out[i] = if ins.len >= MIN_LEN { ins } else { del };
+            }
+        }
+    }
     out.sort_by_key(|v| (v.start, v.end));
     (out, hot.len())
 }
@@ -958,6 +1104,7 @@ fn genotype<'a>(c: &Cand, near: &dyn Fn(u64, u64) -> &'a [Read], remote: &mut dy
         gq as f32,
         c.ins.len() as f32,
         (lib.median) as f32,
+        c.span as f32,
     ];
     Some(Sv { chrom: chrom.to_string(), start: c.start, end: c.end, kind: c.kind, len, ins: c.ins.clone(), gt, gq, qual, alt: na, refc: nr, feat, filter: "PASS", prob: 1.0 })
 }
@@ -997,7 +1144,9 @@ fn context(v: &mut [Sv]) {
         })
         .collect();
     for (x, f) in v.iter_mut().zip(f) {
-        x.feat.extend(f);
+        // the number of spanning reads stays last
+        let n = x.feat.len() - 1;
+        x.feat.splice(n..n, f);
     }
 }
 
@@ -1018,7 +1167,8 @@ fn judge(v: &mut Vec<Sv>, model: Option<&crate::gbdt::Model>, gt: Option<&crate:
         };
         if let (Some(r), true) = (rule, model.is_some()) {
             x.prob = own;
-            x.filter = r;
+            // the fragments must speak for the event as a whole, not only the fixed numbers
+            x.filter = if r == "PASS" && own < min { "LowQual" } else { r };
             continue;
         }
         x.prob = model.map_or(own, |m| m.prob(&x.feat));
@@ -1106,8 +1256,8 @@ pub fn run(o: &Opts, fa: &Fasta) -> io::Result<(Vec<Sv>, Seen)> {
         };
         crate::gbdt::Model::from_text(&text).map(Some).map_err(io::Error::other)
     };
-    let model = load("CALLWGS_SV_MODEL", include_str!("../models/sv_real_v1.txt"))?;
-    let gt_model = load("CALLWGS_SV_GT_MODEL", include_str!("../models/sv_gt_v1.txt"))?;
+    let model = load("CALLWGS_SV_MODEL", include_str!("../models/sv_real_v2.txt"))?;
+    let gt_model = load("CALLWGS_SV_GT_MODEL", include_str!("../models/sv_gt_v2.txt"))?;
     let min: f32 = crate::cfg::var("CALLWGS_SV_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.6);
     // fragment length from the middle part of the first region that has enough pairs
     let mut lib: Option<Library> = None;
@@ -1304,4 +1454,46 @@ pub fn write_vcf(f: &mut dyn io::Write, sample: &str, contigs: &[(String, u64)],
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dna(n: usize, mut x: u64) -> Vec<u8> {
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                b"ACGT"[(x >> 33) as usize % 4]
+            })
+            .collect()
+    }
+
+    /// reads that the aligner clipped although both ends fit
+    fn reads(hap: &[u8], from: std::ops::Range<usize>, clip: u32) -> Vec<Read> {
+        from.map(|a| Read { name: vec![a as u8], flags: 0, tid: 0, start: a as u64, end: a as u64 + 150 - clip as u64, mapq: 60, cigar: vec![(Op::Match, 150 - clip), (Op::SoftClip, clip)], mate_tid: 0, mate_start: 0, tlen: 0, seq: hap[a..a + 150].to_vec(), qual: vec![35; 150] }).collect()
+    }
+
+    /// 60 more bases of a short repeat, inside every read
+    #[test]
+    fn finds_a_longer_repeat_inside_reads() {
+        let (a, b) = (dna(2000, 1), dna(2000, 2));
+        let unit = b"CATG";
+        let seq = [&a[..], &unit.repeat(3), &b].concat();
+        let hap = [&a[..], &unit.repeat(18), &b].concat();
+        let v = spanning(&reads(&hap, 1955..1965, 60), &seq, 0, seq.len() as u64);
+        assert_eq!(v.len(), 1, "{v:?}");
+        assert_eq!((v[0].start, v[0].end, v[0].ins.len(), v[0].span), (v[0].end, v[0].start, 60, 10), "{v:?}");
+        assert!(v[0].start.abs_diff(2000) <= 4);
+    }
+
+    #[test]
+    fn replaced_only_when_different() {
+        let (a, b) = (dna(80, 3), dna(70, 4));
+        assert!(replaced(Kind::Del, 0, 80, &b, &a));
+        let mut c = a.clone();
+        c[40] = if c[40] == b'A' { b'C' } else { b'A' };
+        assert!(!replaced(Kind::Del, 0, 80, &c, &a));
+        assert!(!replaced(Kind::Del, 0, 80, &b[..10], &a));
+    }
 }

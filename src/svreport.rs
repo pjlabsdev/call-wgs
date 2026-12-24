@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 /// variants of 50 bases or more in HG002 against the Q100 truth
 /// (validation/results/sv_hg002.tsv, a test compares): tool, real ones found, false ones, missed
-pub const VALIDATION: [(&str, u64, u64, u64); 3] = [("call-wgs", 730, 131, 2140), ("manta", 524, 119, 2346), ("delly", 239, 103, 2631)];
+pub const VALIDATION: [(&str, u64, u64, u64); 3] = [("call-wgs", 999, 196, 2190), ("manta", 710, 131, 2479), ("delly", 359, 124, 2830)];
 
 /// (key, German, English); keys of report.rs that start with "sec-" are shared
 pub const MSG: &[(&str, &str, &str)] = &[
@@ -43,8 +43,8 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("m-confirm", "Eine Strukturvariante, die für eine Frage wichtig ist, sollte in den Reads angesehen und mit einem zweiten Verfahren bestätigt werden (PCR, MLPA, Array oder lange Reads).", "A structural variant that matters for a question should be looked at in the reads and confirmed by a second method (PCR, MLPA, array or long reads)."),
     ("method-text", "Reads, die an derselben Stelle abgeschnitten sind oder lange Lücken tragen, zeigen einen Bruchpunkt. Von dort wird die Sequenz aus den Reads und ihren Partnern verlängert, bis sie wieder auf die Referenz trifft; daraus folgen Art, Länge und Sequenz. Jedes Fragment wird mit der Referenz und mit der Variante verglichen und bestimmt den Genotyp. Zwei gelernte Modelle (trainiert auf HG002, chr17-20) bewerten Variante und Genotyp.", "Reads that are clipped at the same place or carry long gaps show a breakpoint. From there the sequence is extended from the reads and their mates until it meets the reference again, which gives kind, length and sequence. Every fragment is compared with the reference and with the variant and decides the genotype. Two learned models (trained on HG002, chr17-20) judge variant and genotype."),
     ("method-paper", "Programm und Messungen: { $link }", "Program and measurements: { $link }"),
-    ("val", "{ $tool }: { $tp } echte gefunden, { $fp } falsche, { $fn } übersehen (HG002, 35x, chr15, 16, 21 und 22, gegen die Q100-Wahrheit v0.9)", "{ $tool }: { $tp } real ones found, { $fp } false, { $fn } missed (HG002, 35x, chr15, 16, 21 and 22, against the Q100 truth v0.9)"),
-    ("val-note", "Die Modelle wurden auf anderen Chromosomen derselben Probe trainiert; die Schwelle wurde an diesen Chromosomen gewählt. Eine Messung an einer ungesehenen Probe steht aus.", "The models were trained on other chromosomes of the same sample; the threshold was chosen on these chromosomes. A measurement on an unseen sample is still to come."),
+    ("val", "{ $tool }: { $tp } echte gefunden, { $fp } falsche, { $fn } übersehen (HG002, 35x, chr12, 13 und 14, gegen die Q100-Wahrheit v0.9)", "{ $tool }: { $tp } real ones found, { $fp } false, { $fn } missed (HG002, 35x, chr12, 13 and 14, against the Q100 truth v0.9)"),
+    ("val-note", "Diese Chromosomen wurden nach der Festlegung aller Einstellungen einmal gemessen. Trainiert wurde auf anderen Chromosomen derselben Probe. Eine Messung an einer ungesehenen Probe steht aus.", "These chromosomes were measured once, after all settings were fixed. The models were trained on other chromosomes of the same sample. A measurement on an unseen sample is still to come."),
     ("limit-missed", "Insertionen über etwa 1 000 Basen und Längenänderungen in Tandem-Wiederholungen, die länger als ein Read sind, werden meist nicht gefunden.", "Insertions of more than about 1,000 bases and length changes in tandem repeats longer than a read are mostly not found."),
     ("limit-kinds", "Inversionen und Duplikationen ab 5 000 Basen sind noch nicht gegen eine Wahrheit gemessen. Translokationen und Kopienzahlen stehen hier nicht.", "Inversions and duplications of 5,000 bases or more have not been measured against a truth yet. Translocations and copy numbers are not here."),
     ("limit-low-depth", "Die mittlere Tiefe liegt unter dem geprüften Bereich; mehr Varianten als angegeben können fehlen.", "The mean depth lies below the validated range; more variants than stated may be missing."),
@@ -153,7 +153,7 @@ mod tests {
         let t = std::fs::read_to_string(format!("{root}/validation/results/sv_hg002.tsv")).unwrap();
         let readme = std::fs::read_to_string(format!("{root}/README.md")).unwrap();
         for v in VALIDATION {
-            let l: Vec<&str> = t.lines().map(|l| l.split('\t').collect::<Vec<_>>()).find(|f| f[0] == v.0 && f[1] == "check").unwrap();
+            let l: Vec<&str> = t.lines().map(|l| l.split('\t').collect::<Vec<_>>()).find(|f| f[0] == v.0 && f[1] == "unseen").unwrap();
             assert_eq!((l[2].parse(), l[3].parse(), l[4].parse()), (Ok(v.1), Ok(v.2), Ok(v.3)), "{}", v.0);
             let want = format!("| {} | {} | {} |", v.1, v.2, v.3);
             assert!(readme.contains(&want), "README lacks {want}");
