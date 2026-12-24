@@ -36,10 +36,14 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_SV_SURE` | 0.95 | `sv`: passed calls whose variant or genotype is less probable, and kinds no model learned, get the flag `UNSURE`; `0`: no flag |
 | `CALLWGS_CNV_SURE` | 150 | `cnv`: every duplication and deletions below this quality get the flag `UNSURE`; `0`: no flag |
 | `CALLWGS_SHARE_P` | 0.005 | a heterozygous SNV gets `UNSURE;DOUBT=SHARE` when so few reads with it have less than this probability; `0`: off |
+| `CALLWGS_SHARE_REF_P` | 0.001 | a heterozygous call gets `UNSURE;DOUBT=SHARE` when so few reads with the reference allele have less than this probability; `0`: off |
+| `CALLWGS_SURE_GQ` | 20 | a call with a lower `GQ` gets `UNSURE;DOUBT=GQ`, also when the models hold it for certain; `0`: off |
+| `CALLWGS_HIGH_DEPTH` | 4 | a call on more reads than the mean depth and this many standard deviations gets `UNSURE;DOUBT=DEPTH`; `0`: off |
 | `CALLWGS_FEW_P` | 0.0005 | a homozygous call gets `UNSURE;DOUBT=FEW` while a second allele could stay unseen with more than this probability (needs 11 reads); `0`: off |
 | `CALLWGS_COPIES` | 1 | the copies of X and Y are read from the depth; where there is one (also chrM), a call with two alleles gets `UNSURE;DOUBT=COPIES`; `0`: two copies everywhere |
 | `CALLWGS_OTHER_LEN` | 0.2 | an indel gets `UNSURE;DOUBT=LENGTH` when this share of the reads (3 or more) shows one other length than the genotype; `0`: off |
 | `CALLWGS_NEAR` | 10 | a call within so many bases of an unsure indel gets `UNSURE;DOUBT=NEAR`; `0`: off |
+| `CALLWGS_MISFIT` | 0.25 | an SNV gets `UNSURE;DOUBT=MISFIT` when this share of its reads shows differences within 50 bases that no call explains; `0`: off |
 | `CALLWGS_SURE` | 0.995 | passed calls below this probability get the flag `UNSURE`; `0`: no flag and no probabilities |
 | `CALLWGS_LOW_DEPTH` | 10 | places with fewer usable reads are listed in PREFIX.lowdepth.bed.gz; `0`: no list. The variants do not depend on it |
 | `CALLWGS_KEEP12` | 1 | `0`: the capped choice of the genotype may fold two different alleles into one, also where the full evidence favours two |

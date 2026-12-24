@@ -100,6 +100,26 @@ pub fn copies_at(chrom: &str, pos: u64) -> u8 {
     }
 }
 
+/// CALLWGS_SHARE_REF_P=P: a heterozygous call is unsure (DOUBT=SHARE) as well when so few reads show
+/// the reference allele have less than this probability
+static SHARE_REF_P: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SHARE_REF_P").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+
+/// CALLWGS_SURE_GQ=N: a call whose read likelihoods give a genotype quality below N is unsure
+/// (DOUBT=GQ), also when the models hold it for certain
+static SURE_GQ: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SURE_GQ").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+
+/// CALLWGS_HIGH_DEPTH=K: a call with more reads than the mean depth of the sample and K standard
+/// deviations is unsure (DOUBT=DEPTH): there the reads of two copies of a sequence lie on one place,
+/// and their differences look like heterozygous variants. The deviation is that of a random draw
+/// and of the depth between the 200 places, so that uneven samples get a higher limit.
+static HIGH_DEPTH: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+
+pub fn set_high_depth(d: crate::reads::Depth) -> Option<f64> {
+    let k: f64 = crate::cfg::var("CALLWGS_HIGH_DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
+    let limit = d.auto.filter(|_| k > 0.0).map(|m| m + k * (m + d.spread * d.spread).sqrt())?;
+    Some(*HIGH_DEPTH.get_or_init(|| limit))
+}
+
 /// CALLWGS_OTHER_LEN=X: an indel is unsure (DOUBT=LENGTH) when one other length, neither the
 /// reference nor a called one, is in at least X of the reads that span it (and in 3 or more): mostly
 /// a second allele that was missed in a repeat
@@ -2390,6 +2410,17 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                 } else {
                     ""
                 };
+                let doubt = if conf.is_none() || !doubt.is_empty() {
+                    doubt
+                } else if gt == (0, 1) && adr < ada && half_or_less(adr, adr + ada) < *SHARE_REF_P {
+                    "SHARE"
+                } else if gq < *SURE_GQ {
+                    "GQ"
+                } else if copies == 2 && HIGH_DEPTH.get().is_some_and(|&d| (adr + ada) as f64 > d) {
+                    "DEPTH"
+                } else {
+                    ""
+                };
                 calls.push(Call {
                     chrom: chrom.to_string(),
                     allele,
@@ -2414,6 +2445,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
     }
     calls.sort_by_key(|a| (a.allele.pos, a.filter == "Strand"));
     doubt_near(&mut calls);
+    doubt_misfit(&mut calls, rs, rf, off, (start, end));
     calls
 }
 
@@ -2432,6 +2464,98 @@ fn doubt_near(calls: &mut [Call]) {
             c.doubt = "NEAR";
         }
     }
+}
+
+/// CALLWGS_MISFIT=P: an SNV is unsure (DOUBT=MISFIT) when at least the share P of its reads differs
+/// from the reference within 50 bases of it in a way that no call explains. Such reads come from an
+/// allele that was not found or from another copy of the sequence; both can make the genotype wrong
+/// although the models hold it for certain (HLA genes of HG002). Not for indels: there the mark hit
+/// 1.3 to 1.8 % of the real ones and 1 of 24 false ones.
+static MISFIT: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_MISFIT").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+
+fn doubt_misfit(calls: &mut [Call], rs: &[Read], rf: &[u8], off: u64, window: (u64, u64)) {
+    if *MISFIT <= 0.0 {
+        return;
+    }
+    // what the calls explain; an indel in a repeat may be aligned anywhere in it
+    let mut known: Vec<(u64, u64)> = vec![];
+    let mut spans: Vec<(u64, u64)> = calls
+        .iter()
+        .filter(|c| c.filter == "PASS")
+        .map(|c| {
+            let n = c.allele.r#ref.len();
+            let tract = if is_snv(c) { 0 } else { tract_len(rf, (c.allele.pos - off) as usize, n) };
+            (c.allele.pos, c.allele.pos + (n + tract) as u64 + 1)
+        })
+        .collect();
+    spans.sort();
+    for (a, b) in spans {
+        match known.last_mut() {
+            Some(l) if a <= l.1 => l.1 = l.1.max(b),
+            _ => known.push((a, b)),
+        }
+    }
+    for c in calls.iter_mut().filter(|c| c.filter == "PASS" && c.conf.is_some() && !c.unsure() && is_snv(c)) {
+        let (p, a, b) = (c.allele.pos, c.allele.pos.saturating_sub(50).max(window.0), (c.allele.pos + 50).min(window.1));
+        let (mut n, mut k) = (0u32, 0u32);
+        for r in near(rs, p, p + 1).iter().filter(|r| r.start <= p && r.end > p) {
+            n += 1;
+            k += misfits(r, rf, off, &known, a, b) as u32;
+        }
+        if k as f64 >= *MISFIT * n as f64 {
+            c.doubt = "MISFIT";
+        }
+    }
+}
+
+fn is_snv(c: &Call) -> bool {
+    c.allele.r#ref.len() == 1 && c.allele.alt.len() == 1 && c.alt2.as_ref().is_none_or(|a| a.len() == 1)
+}
+
+/// does the read differ from the reference in a..b outside of `known`: a base of quality 20 or more,
+/// an indel, or 5 or more clipped bases?
+fn misfits(r: &Read, rf: &[u8], off: u64, known: &[(u64, u64)], a: u64, b: u64) -> bool {
+    let new = |x: u64| {
+        let i = known.partition_point(|k| k.1 <= x);
+        x >= a && x < b && known.get(i).is_none_or(|k| k.0 > x)
+    };
+    let (mut q, mut x) = (0usize, r.start);
+    for &(op, len) in &r.cigar {
+        let l = len as usize;
+        match op {
+            Op::Match => {
+                for y in a.max(x)..b.min(x + len as u64) {
+                    let i = q + (y - x) as usize;
+                    let Some(&g) = rf.get((y - off) as usize) else { break };
+                    if r.qual[i] >= 20 && !r.seq[i].eq_ignore_ascii_case(&g) && r.seq[i] != b'N' && new(y) {
+                        return true;
+                    }
+                }
+                q += l;
+                x += len as u64;
+            }
+            Op::Ins => {
+                if new(x.saturating_sub(1)) && new(x) {
+                    return true;
+                }
+                q += l;
+            }
+            Op::SoftClip => {
+                if l >= 5 && new(x) {
+                    return true;
+                }
+                q += l;
+            }
+            Op::Del | Op::Skip => {
+                if new(x) {
+                    return true;
+                }
+                x += len as u64;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 pub fn write_vcf_header(f: &mut dyn std::io::Write, sample: &str, contigs: &[(String, u64)], command: &str) -> io::Result<()> {
@@ -2460,7 +2584,7 @@ pub fn write_vcf_header(f: &mut dyn std::io::Write, sample: &str, contigs: &[(St
         writeln!(f, "##INFO=<ID=PV,Number=1,Type=Float,Description=\"Probability of the learned model that the variant is real\">")?;
         writeln!(f, "##INFO=<ID=PG,Number=1,Type=Float,Description=\"Probability of the learned model that the genotype is right, given a real variant\">")?;
         writeln!(f, "##INFO=<ID=UNSURE,Number=0,Type=Flag,Description=\"PV or PG below {} (CALLWGS_SURE), or DOUBT\">", *SURE)?;
-        writeln!(f, "##INFO=<ID=DOUBT,Number=1,Type=String,Description=\"SHARE: fewer reads carry the SNV than fits a heterozygous genotype; FEW: too few reads to rule out a second allele; LENGTH: many reads show another length than the genotype; NEAR: next to an unsure indel; OVERLAP: an SNV under a possible deletion was called there; COPIES: two alleles where the sample has one copy, or a call where it has none\">")?;
+        writeln!(f, "##INFO=<ID=DOUBT,Number=1,Type=String,Description=\"SHARE: fewer reads carry one of the alleles than fits a heterozygous genotype; FEW: too few reads to rule out a second allele; LENGTH: many reads show another length than the genotype; NEAR: next to an unsure indel; OVERLAP: an SNV under a possible deletion was called there; GQ: the reads alone give a genotype quality below 20; DEPTH: far more reads than elsewhere, as from two copies of a sequence; MISFIT: many reads show differences nearby that no call explains; COPIES: two alleles where the sample has one copy, or a call where it has none\">")?;
     }
     writeln!(f, "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">")?;
     writeln!(f, "##FORMAT=<ID=AD,Number=R,Type=Integer,Description=\"Reads supporting REF and ALT (pair-HMM likelihood ratio > 0.2 log10)\">")?;
@@ -2497,7 +2621,7 @@ pub fn write_vcf_records(f: &mut dyn std::io::Write, calls: &[Call]) -> io::Resu
 mod stutter_tests {
     #[test]
     fn copies_by_place() {
-        let d = crate::reads::Depth { auto: Some(37.0), x: Some(18.3), y: Some(15.3) };
+        let d = crate::reads::Depth { auto: Some(37.0), spread: 0.0, x: Some(18.3), y: Some(15.3) };
         assert_eq!(super::copies_at("chrX", 50_000_000), 2);
         // the only test that sets the copies: the value stays for the process
         super::COPIES.set((Some(1), Some(1), "GRCh38")).unwrap();
@@ -2673,6 +2797,25 @@ pub fn bench_hmm() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_that_no_call_explains() {
+        let rf = b"ACGTACGTACGTACGTACGT";
+        let r = |seq: &[u8], cigar: Vec<(Op, u32)>| Read { name: vec![], flags: 0, tid: 0, start: 100, end: 120, mapq: 60, cigar, mate_tid: 0, mate_start: 0, tlen: 0, seq: seq.to_vec(), qual: vec![30; seq.len()] };
+        let snv = r(b"ACGTACGAACGTACGTACGT", vec![(Op::Match, 20)]);
+        assert!(misfits(&snv, rf, 100, &[], 100, 120));
+        assert!(!misfits(&snv, rf, 100, &[(107, 108)], 100, 120));
+        assert!(!misfits(&snv, rf, 100, &[], 108, 120));
+        let mut low = snv.clone();
+        low.qual[7] = 11;
+        assert!(!misfits(&low, rf, 100, &[], 100, 120));
+        let del = r(b"ACGTACGTGTACGTACGT", vec![(Op::Match, 8), (Op::Del, 2), (Op::Match, 10)]);
+        assert!(misfits(&del, rf, 100, &[], 100, 120));
+        assert!(!misfits(&del, rf, 100, &[(107, 111)], 100, 120));
+        let clip = r(b"ACGTACGTTTTTT", vec![(Op::Match, 8), (Op::SoftClip, 5)]);
+        assert!(misfits(&clip, rf, 100, &[], 100, 120));
+        assert!(!misfits(&r(&rf[..], vec![(Op::Match, 20)]), rf, 100, &[], 100, 120));
+    }
 
     #[test]
     fn one_haplotype_per_sequence() {

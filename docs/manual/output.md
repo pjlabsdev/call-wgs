@@ -7,10 +7,11 @@ rejected: `ML` (learned model), `QD` (quality per read with the variant below 2)
 bias), `Strand` (an indel that only reads of one strand show while many of the other do not; not genotyped: GT 0/1, GQ 0,
 QUAL 0). INFO: `FS`, `SOR`, and two probabilities of the learned models: `PV`, the variant is real, and `PG`, the
 genotype is right. A record with less than 0.995 in either carries the flag `UNSURE`, and so does one with
-`DOUBT`, where the reads themselves speak against the genotype: `SHARE` (fewer reads carry the SNV than fits a
+`DOUBT`, where the reads themselves speak against the genotype: `SHARE` (fewer reads carry one of the alleles than fits a
 heterozygous genotype, as in a mutation of only some cells), `FEW` (homozygous, but too few reads to rule out a second
 allele), `LENGTH` (many reads show another length of the indel), `NEAR` (next to an unsure indel), `OVERLAP` (an SNV under
-a possible deletion was called there), `COPIES` (two alleles on X or Y of a man or on
+a possible deletion was called there), `GQ` (the reads
+alone give a genotype quality below 20), `DEPTH` (far more reads than elsewhere, as from two copies of a sequence), `MISFIT` (many reads show differences nearby that no call explains), `COPIES` (two alleles on X or Y of a man or on
 chrM, or a call on Y in a woman). It stays `PASS`: most such
 calls are right, but most wrong calls are among them. FORMAT: `GT:AD:DP:GQ`. All chromosomes are called as diploid, also X, Y
 and M.
