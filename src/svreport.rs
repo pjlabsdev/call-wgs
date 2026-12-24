@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 /// variants of 50 bases or more in HG002 against the Q100 truth
 /// (validation/results/sv_hg002.tsv, a test compares): tool, real ones found, false ones, missed
-pub const VALIDATION: [(&str, u64, u64, u64); 3] = [("call-wgs", 730, 131, 2140), ("manta", 465, 117, 2405), ("delly", 239, 103, 2631)];
+pub const VALIDATION: [(&str, u64, u64, u64); 3] = [("call-wgs", 730, 131, 2140), ("manta", 524, 119, 2346), ("delly", 239, 103, 2631)];
 
 /// (key, German, English); keys of report.rs that start with "sec-" are shared
 pub const MSG: &[(&str, &str, &str)] = &[

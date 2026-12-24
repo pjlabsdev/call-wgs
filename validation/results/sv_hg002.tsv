@@ -1,4 +1,4 @@
 tool	group	TP	FP	FN	TP_calls	GT_right	precision	recall	F1
 call-wgs	check	730	131	2140	675	570	0.8375	0.2544	0.3902
-manta	check	465	117	2405	432	375	0.7869	0.1620	0.2687
+manta	check	524	119	2346	481	413	0.8017	0.1826	0.2974
 delly	check	239	103	2631	233	216	0.6935	0.0833	0.1487

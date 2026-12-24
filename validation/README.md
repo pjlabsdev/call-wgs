@@ -39,7 +39,8 @@ call-wgs-validate count --ga4gh ev/output.vcf.gz --tool call-wgs --sample HG003
 `results/sv_hg002.tsv`: HG002 (35x, gleicher Ort wie oben, Ausschnitte je Chromosom), Gruppe `check` =
 chr15, 16, 21, 22. Trainiert wurde auf chr17 bis chr20. Wahrheit:
 `GRCh38_HG002-T2TQ100-V0.9_stvar.vcf.gz` und `.benchmark.bed` (Genome in a Bottle), Varianten ab 50 Basen.
-Vergleich: Manta 1.6.0 und Delly 2.8.5 (`delly sr`), jeweils mit Vorgaben, nur PASS.
+Vergleich: Manta 1.6.0 und Delly 2.8.5 (`delly sr`), jeweils mit Vorgaben, nur PASS. Alle drei bekommen
+dieselben Reads: das Chromosom und die Partner-Reads, die auf anderen Chromosomen liegen.
 
 ```bash
 call-wgs sv --bam HG002.chr21.bam --ref GRCh38_no_alt.fa --out q.vcf.gz --region chr21

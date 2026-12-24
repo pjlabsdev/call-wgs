@@ -30,9 +30,10 @@ compared with truvari (sequence similarity of 70 % or more):
 | Program | Real ones found | False | Missed |
 |---|---|---|---|
 | call-wgs | 730 | 131 | 2140 |
-| Manta 1.6 | 465 | 117 | 2405 |
+| Manta 1.6 | 524 | 119 | 2346 |
 | Delly 2.8 | 239 | 103 | 2631 |
 
+All three had the same reads: those of the chromosome and their mates on other chromosomes.
 Most of the truth lies in tandem repeats or is longer than a read, where short reads show little. The
 models were trained on other chromosomes of the same sample; an unseen sample is not measured yet.
 

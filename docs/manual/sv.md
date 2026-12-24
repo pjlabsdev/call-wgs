@@ -57,6 +57,6 @@ Schema `genome.sv.v1`. `tool` to `vcf` as in [output](output.md), and:
 
 HG002 at 35x, chr15, 16, 21 and 22, against the T2T-Q100 truth v0.9 with truvari
 ([numbers](../../validation/results/sv_hg002.tsv), [commands](../../validation/README.md)): 25 % of
-the truth, against 16 % with Manta, at a higher precision. Most of the truth is length changes in
+the truth, against 18 % with Manta, at a higher precision. Most of the truth is length changes in
 tandem repeats longer than a read, and insertions longer than a fragment; short reads show few of
 them. A variant that is missing here is not excluded.
