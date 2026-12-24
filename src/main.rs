@@ -203,6 +203,9 @@ fn prepare(o: &Opts) -> Run {
 
 fn run_call(o: Opts) {
     let Run { prefix, nt, fa, sample, regions, build, total } = prepare(&o);
+    for e in ["", ".tbi"] {
+        let _ = std::fs::remove_file(format!("{}{e}", low_bed(&o)));
+    }
     // written under a provisional name and renamed once complete; OUT.vcf.gz is BGZF with a
     // Tabix index (gc-io), anything else plain VCF text
     let contigs = reads::contigs(&o.bam).unwrap_or_default();
@@ -213,10 +216,12 @@ fn run_call(o: Opts) {
     let step = runlog::begin("call");
     let st = write_vcf(&o, &fa, &regions, build, &sample, total).unwrap_or_else(|e| {
         let _ = std::fs::remove_file(format!("{}.tmp", o.out));
+        let _ = std::fs::remove_file(format!("{}.tmp", low_bed(&o)));
         fail(if e.kind() == io::ErrorKind::StorageFull || e.to_string().starts_with(OUT_ERR) { "CW-E020" } else { "CW-E014" }, &e.to_string())
     });
     if st.contigs.values().all(|c| c.reads == 0) {
         let _ = std::fs::remove_file(format!("{}.tmp", o.out));
+        let _ = std::fs::remove_file(format!("{}.tmp", low_bed(&o)));
         fail("CW-E018", &format!("no usable read in {} bases", total));
     }
     let n = st.json();
@@ -233,6 +238,12 @@ fn run_call(o: Opts) {
         gc_io::index::tabix::index_file(std::path::Path::new(&o.out), &gc_io::index::tabix::Conf::VCF, 0, nt).unwrap_or_else(|e| out_err(e));
         files.push(format!("{}.tbi", o.out));
     }
+    let bed = low_bed(&o);
+    if low_depth() > 0 {
+        std::fs::rename(format!("{bed}.tmp"), &bed).unwrap_or_else(|e| out_err(e));
+        gc_io::index::tabix::index_file(std::path::Path::new(&bed), &gc_io::index::tabix::Conf::BED, 0, nt).unwrap_or_else(|e| out_err(e));
+        files.extend([bed.clone(), format!("{bed}.tbi")]);
+    }
     let mut res = json!({
         "schema": stats::SCHEMA, "tool": "call-wgs", "version": env!("CARGO_PKG_VERSION"), "commit": option_env!("CALL_WGS_COMMIT").unwrap_or("unknown"),
         "sample": sample, "input": base(&o.bam), "reference": {"name": base(&o.reference), "build": build},
@@ -240,6 +251,7 @@ fn run_call(o: Opts) {
         "vcf": base(&o.out),
     });
     res.as_object_mut().unwrap().extend(n.as_object().unwrap().clone());
+    res["low_depth"] = st.low_depth(low_depth(), &base(&bed));
     std::fs::write(format!("{prefix}.json"), serde_json::to_string_pretty(&res).unwrap() + "\n").unwrap_or_else(|e| out_err(e));
     files.push(format!("{prefix}.json"));
     step.end(json!({"files": files.len() + 2}));
@@ -398,6 +410,46 @@ fn merge_regions(mut v: Vec<(String, u64, u64)>, fa: &fasta::Fasta) -> Vec<(Stri
 
 const OUT_ERR: &str = "output: ";
 
+/// CALLWGS_LOW_DEPTH=N: places with fewer than N usable reads (half of it where the sample has one
+/// copy) are listed in PREFIX.lowdepth.bed.gz: there a missing record does not mean "no variant".
+/// Missed SNVs by reads at the place, HG006 chr14 at 30x and HG003 chr20 at half depth: below 10
+/// reads 21 and 20 %, from 10 on 0.5 %. The variants do not depend on it
+fn low_depth() -> u32 {
+    static N: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| cfg::var("CALLWGS_LOW_DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+    *N
+}
+
+fn low_bed(o: &Opts) -> String {
+    format!("{}.lowdepth.bed.gz", prefix_of(&o.out))
+}
+
+/// writer of the BED; stretches that touch at the border of two chunks become one
+struct LowOut {
+    out: Out,
+    open: Option<(String, u64, u64, u32)>,
+}
+
+impl LowOut {
+    fn put(&mut self, chrom: &str, v: &[(u64, u64, u32)]) -> io::Result<()> {
+        for &(s, e, n) in v {
+            match self.open.as_mut() {
+                Some(l) if l.0 == chrom && l.2 == s => (l.2, l.3) = (e, l.3.min(n)),
+                _ => {
+                    self.close()?;
+                    self.open = Some((chrom.to_string(), s, e, n));
+                }
+            }
+        }
+        Ok(())
+    }
+    fn close(&mut self) -> io::Result<()> {
+        match self.open.take() {
+            Some((c, s, e, n)) => writeln!(self.out, "{c}\t{s}\t{e}\t{n}"),
+            None => Ok(()),
+        }
+    }
+}
+
 fn write_vcf(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], build: &str, sample: &str, total: u64) -> io::Result<stats::Stats> {
     let out_err = |e: io::Error| io::Error::new(e.kind(), format!("{OUT_ERR}{e}"));
     let file = io::BufWriter::with_capacity(1 << 20, std::fs::File::create(format!("{}.tmp", o.out)).map_err(out_err)?);
@@ -409,7 +461,19 @@ fn write_vcf(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], build:
     let contigs: Vec<(String, u64)> = fa.order.iter().map(|c| (c.clone(), fa.index[c].len)).collect();
     let command: Vec<String> = std::env::args().collect();
     caller::write_vcf_header(&mut out, sample, &contigs, &command.join(" ")).map_err(out_err)?;
-    let st = run_queue(o, fa, regions, build, &caller::DEFAULT, &mut out, total)?;
+    let mut low = if low_depth() > 0 {
+        let f = io::BufWriter::with_capacity(1 << 20, std::fs::File::create(format!("{}.tmp", low_bed(o))).map_err(out_err)?);
+        Some(LowOut { out: Out::Gz(gc_io::bgzf::MtWriter::new(f, 1, gc_io::bgzf::DEFAULT_LEVEL)), open: None })
+    } else {
+        None
+    };
+    let st = run_queue(o, fa, regions, build, &caller::DEFAULT, &mut out, &mut low, total)?;
+    if let Some(mut l) = low {
+        l.close().map_err(out_err)?;
+        if let Out::Gz(w) = l.out {
+            w.finish().and_then(|mut f| f.flush()).map_err(out_err)?;
+        }
+    }
     match out {
         Out::Plain(mut f) => f.flush().map_err(out_err)?,
         Out::Gz(w) => w.finish().and_then(|mut f| f.flush()).map_err(out_err)?,
@@ -486,10 +550,16 @@ impl SortOut {
     }
 }
 
+/// start, end and fewest reads of a stretch with low depth
+type Stretch = (u64, u64, u32);
+/// result of one chunk
+type Done = (Vec<caller::Call>, stats::Contig, Vec<Stretch>);
+
 /// One queue of chunks over all regions in genome order, taken by the worker
 /// threads one at a time, and an in-order writer; no wait at the end of each contig and no
 /// rayon range split that leaves a slow middle chunk for last. Output byte-identical.
-fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], build: &str, p: &caller::Params, out: &mut Out, total: u64) -> io::Result<stats::Stats> {
+#[allow(clippy::too_many_arguments)]
+fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], build: &str, p: &caller::Params, out: &mut Out, low: &mut Option<LowOut>, total: u64) -> io::Result<stats::Stats> {
     use std::collections::{BTreeMap, HashMap};
     use std::sync::{Arc, Mutex};
     let mut chunks: Vec<(usize, u64, u64)> = vec![];
@@ -509,7 +579,7 @@ fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], build:
     let seqs: Mutex<(HashMap<usize, Arc<Vec<u8>>>, HashMap<usize, usize>)> = Mutex::new((HashMap::new(), left));
     let next = AtomicU64::new(0);
     let nt = rayon::current_num_threads().max(1);
-    let (tx, rx) = std::sync::mpsc::channel::<(usize, io::Result<(Vec<caller::Call>, stats::Contig)>)>();
+    let (tx, rx) = std::sync::mpsc::channel::<(usize, io::Result<Done>)>();
     let pad = 1000u64;
     std::thread::scope(|sc| -> io::Result<stats::Stats> {
         for _ in 0..nt {
@@ -524,7 +594,7 @@ fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], build:
                     }
                     let (ci, s, e) = chunks[i];
                     let chrom = &regions[ci].0;
-                    let res = (|| -> io::Result<(Vec<caller::Call>, stats::Contig)> {
+                    let res = (|| -> io::Result<Done> {
                         let seq = {
                             let mut g = seqs.lock().unwrap();
                             match g.0.get(&ci) {
@@ -543,8 +613,12 @@ fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], build:
                         let t_f = Instant::now();
                         let mut thin = reads::Thin::new(fe - fs);
                         let mut cov = stats::chunk(&seq, s, e, stats::par(build, chrom));
+                        let mut few = (low_depth() > 0).then(|| stats::Low::new(s, e, caller::min_mapq(p)));
                         rd.fetch(chrom, fs, fe, &mut |r| {
                             stats::read(&mut cov, &r, s, e);
+                            if let Some(f) = few.as_mut() {
+                                f.read(&r);
+                            }
                             thin.push(&mut raw, r)
                         })?;
                         caller::prof::add(4, t_f.elapsed(), raw.len() as u64);
@@ -554,6 +628,8 @@ fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], build:
                         let t_w = Instant::now();
                         let calls = caller::call_window(&rds, &seq[lo as usize..hi as usize], lo, chrom, s, e, p);
                         caller::prof::add(6, t_w.elapsed(), 1);
+                        let few = few.map_or(vec![], |f| f.stretches(&seq, &|pos| (low_depth() * caller::copies_at(chrom, pos) as u32).div_ceil(2)));
+                        cov.low = few.iter().map(|x| x.1 - x.0).sum();
                         drop(seq);
                         let mut g = seqs.lock().unwrap();
                         let l = g.1.get_mut(&ci).unwrap();
@@ -562,7 +638,7 @@ fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], build:
                             g.0.remove(&ci);
                             reads::forget_references();
                         }
-                        Ok((calls, cov))
+                        Ok((calls, cov, few))
                     })();
                     if tx.send((i, res)).is_err() {
                         break;
@@ -572,16 +648,16 @@ fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], build:
         }
         drop(tx);
         // in-order writer: results wait in a buffer until all earlier chunks are written
-        let mut buf: BTreeMap<usize, Vec<caller::Call>> = BTreeMap::new();
+        let mut buf: BTreeMap<usize, (Vec<caller::Call>, Vec<Stretch>)> = BTreeMap::new();
         let mut want = 0usize;
         let mut sorter = SortOut::new(stats::Stats::new(regions));
         let quiet = std::env::var_os("CALLWGS_QUIET").is_some();
         let (since, mut said, mut done) = (runlog::secs(), 0.0, 0u64);
         for (i, r) in rx {
-            let (calls, cov) = r?;
+            let (calls, cov, few) = r?;
             let (ci, s, e) = chunks[i];
             sorter.stats.coverage(&regions[ci].0, &cov);
-            buf.insert(i, calls);
+            buf.insert(i, (calls, few));
             done += e - s;
             // a sign of life at most every 2 seconds
             if runlog::secs() - said >= 2.0 || done == total {
@@ -591,7 +667,10 @@ fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], build:
                     eprintln!("call-wgs: {:.1} % ({said:.0} s)", 100.0 * done as f64 / total as f64);
                 }
             }
-            while let Some(calls) = buf.remove(&want) {
+            while let Some((calls, few)) = buf.remove(&want) {
+                if let Some(l) = low.as_mut() {
+                    l.put(&regions[chunks[want].0].0, &few).map_err(|e| io::Error::new(e.kind(), format!("{OUT_ERR}{e}")))?;
+                }
                 sorter.push(&mut *out, calls, chunks[want].2)?;
                 want += 1;
             }

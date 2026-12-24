@@ -21,7 +21,8 @@ call-wgs --version
 
 A CRAM gives the same variants as the BAM it was made from, but takes longer to read.
 
-Written files: `PREFIX.vcf.gz` and `.tbi`, `PREFIX.json` ([output](output.md)),
+Written files: `PREFIX.vcf.gz` and `.tbi`, `PREFIX.lowdepth.bed.gz` and `.tbi` (places with too few
+reads to rule out a variant), `PREFIX.json` ([output](output.md)),
 `PREFIX.report.json` and `PREFIX.html` ([report](report.md)), `PREFIX.log.jsonl` and
 `PREFIX.log.txt` ([log](log.md)). The VCF is written as `PREFIX.vcf.gz.tmp` and renamed at the end,
 so a file under its final name is complete.

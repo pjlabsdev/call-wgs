@@ -37,6 +37,7 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_OTHER_LEN` | 0.2 | an indel gets `UNSURE;DOUBT=LENGTH` when this share of the reads (3 or more) shows one other length than the genotype; `0`: off |
 | `CALLWGS_NEAR` | 10 | a call within so many bases of an unsure indel gets `UNSURE;DOUBT=NEAR`; `0`: off |
 | `CALLWGS_SURE` | 0.995 | passed calls below this probability get the flag `UNSURE`; `0`: no flag and no probabilities |
+| `CALLWGS_LOW_DEPTH` | 10 | places with fewer usable reads are listed in PREFIX.lowdepth.bed.gz; `0`: no list. The variants do not depend on it |
 | `CALLWGS_KEEP12` | 1 | `0`: the capped choice of the genotype may fold two different alleles into one, also where the full evidence favours two |
 | `CALLWGS_SW_BAND` | 32 | band of the haplotype alignment; falls back to the full matrix at its edge (same result) |
 | `CALLWGS_GCIO_BAM` | 1 | `0`: read BAM with noodles instead of gc-io (same result, slower) |

@@ -491,6 +491,7 @@ fn details_tab(rep: &Value, log: &[Value], de: bool) -> String {
             row("davon verworfen", "of them rejected", &rep["filtered"]),
             row("SNVs mit Kennzeichen UNSURE", "SNVs with the flag UNSURE", &rep["unsure"]["snv"]),
             row("andere mit Kennzeichen UNSURE", "others with the flag UNSURE", &rep["unsure"]["indel"]),
+            row("Basen mit zu wenigen Reads", "bases with too few reads", &rep["low_depth"]["bases"]),
             row("Stellen mit zwei verschiedenen Varianten", "sites with two different variants", &rep["multiallelic"]),
             row("Transitionen", "transitions", &rep["ts"]),
             row("Transversionen", "transversions", &rep["tv"]),
