@@ -13,7 +13,7 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("ruo", "Nur für Forschung (RUO). Kein Medizinprodukt. Diese Seite zeigt Bereiche mit abweichender Kopienzahl; was ein einzelner bedeutet, sagt erst die Annotation, und jede medizinische Entscheidung braucht ärztliche Beratung und ein zweites Verfahren.", "Research use only (RUO). Not a medical device. This page shows regions with a different copy number; what a single one means needs annotation, and every medical decision needs professional advice and a second method."),
     ("f-variants", "{ $del } Deletionen ({ $delb } Basen) und { $dup } Duplikationen ({ $dupb } Basen) ab 2 000 Basen ({ $filtered } weitere Abschnitte verworfen, mit Grund in der VCF)", "{ $del } deletions ({ $delb } bases) and { $dup } duplications ({ $dupb } bases) of 2,000 bases or more ({ $filtered } more segments rejected, with the reason in the VCF)"),
     ("f-sex", "Kopien der Geschlechtschromosomen: X { $x }, Y { $y }", "Copies of the sex chromosomes: X { $x }, Y { $y }"),
-    ("f-large", "Größter Bereich mit abweichender Kopienzahl: { $contig }, { $len } Basen, { $copies } Kopien", "Largest region with a different copy number: { $contig }, { $len } bases, { $copies } copies"),
+    ("f-large", "Größter Bereich mit abweichender Kopienzahl: { $contig }, { $len } Basen, Kopienzahl { $copies }", "Largest region with a different copy number: { $contig }, { $len } bases, copy number { $copies }"),
     ("t-longest", "Die längsten Bereiche", "The longest regions"),
     ("t-contigs", "Bereiche je Chromosom", "Regions per chromosome"),
     ("c-profile", "Kopien entlang des Genoms", "Copies along the genome"),

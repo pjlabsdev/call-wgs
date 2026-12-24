@@ -298,7 +298,7 @@ fn write_result(o: &Opts, prefix: &str, nt: usize, text: &[u8], mut res: serde_j
     let common = json!({
         "tool": "call-wgs", "version": env!("CARGO_PKG_VERSION"), "commit": option_env!("CALL_WGS_COMMIT").unwrap_or("unknown"),
         "sample": sample, "input": base(&o.bam), "reference": {"name": base(&o.reference), "build": build},
-        "regions": if o.regions.is_empty() { json!("all chromosomes") } else { json!(regions.iter().map(|r| format!("{}:{}-{}", r.0, r.1 + 1, r.2)).collect::<Vec<_>>()) },
+        "regions": if o.regions.is_empty() { json!("all chromosomes") } else if o.regions.iter().any(|r| r.contains(':')) { json!(regions.iter().map(|r| format!("{}:{}-{}", r.0, r.1 + 1, r.2)).collect::<Vec<_>>()) } else { json!(regions.iter().map(|r| &r.0).collect::<Vec<_>>()) },
         "vcf": base(&o.out),
     });
     res.as_object_mut().unwrap().extend(common.as_object().unwrap().clone());
