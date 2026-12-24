@@ -246,7 +246,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 [[package]]
 name = "gc-io"
 version = "1.0.0"
-source = "git+https://github.com/pjlabsdev/gc-io?rev=98aa49532e95bd1c9cff7c6a7a3fef43b7a6b2b1#98aa49532e95bd1c9cff7c6a7a3fef43b7a6b2b1"
+source = "git+https://github.com/pjlabsdev/gc-io?rev=41fbd394226668715fd42d97d119ec1e1323a882#41fbd394226668715fd42d97d119ec1e1323a882"
 dependencies = [
  "bzip2-rs",
  "crc32fast",
