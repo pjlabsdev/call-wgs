@@ -33,6 +33,7 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_CNV_SURE` | 150 | `cnv`: every duplication and deletions below this quality get the flag `UNSURE`; `0`: no flag |
 | `CALLWGS_SHARE_P` | 0.005 | a heterozygous SNV gets `UNSURE;DOUBT=SHARE` when so few reads with it have less than this probability; `0`: off |
 | `CALLWGS_FEW_P` | 0.0005 | a homozygous call gets `UNSURE;DOUBT=FEW` while a second allele could stay unseen with more than this probability (needs 11 reads); `0`: off |
+| `CALLWGS_COPIES` | 1 | the copies of X and Y are read from the depth; where there is one (also chrM), a call with two alleles gets `UNSURE;DOUBT=COPIES`; `0`: two copies everywhere |
 | `CALLWGS_OTHER_LEN` | 0.2 | an indel gets `UNSURE;DOUBT=LENGTH` when this share of the reads (3 or more) shows one other length than the genotype; `0`: off |
 | `CALLWGS_NEAR` | 10 | a call within so many bases of an unsure indel gets `UNSURE;DOUBT=NEAR`; `0`: off |
 | `CALLWGS_SURE` | 0.995 | passed calls below this probability get the flag `UNSURE`; `0`: no flag and no probabilities |

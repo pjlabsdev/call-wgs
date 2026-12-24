@@ -207,8 +207,11 @@ fn run_call(o: Opts) {
     // Tabix index (gc-io), anything else plain VCF text
     let contigs = reads::contigs(&o.bam).unwrap_or_default();
     let depth = reads::sample_depth(&o.bam, &o.reference, &contigs).unwrap_or_else(|e| fail("CW-E014", &e.to_string()));
-    let low = caller::set_depth(depth);
-    runlog::decision("call", "models", if low == 0.0 { "full depth" } else if low == 1.0 { "low depth" } else { "both" }, "depth of the sample at 200 places decides which learned models judge the calls", json!({"depth": depth, "share_low": low}));
+    let low = caller::set_depth(depth.auto);
+    let (cx, cy) = caller::set_copies(depth, build);
+    let copies = |c: Option<u8>| c.map_or("not determined".to_string(), |c| c.to_string());
+    runlog::decision("call", "copies of X and Y", &format!("{} and {}", copies(cx), copies(cy)), "depth of X and Y against the autosomes; where there is one copy, a call with two alleles is unsure", json!({"depth": depth.auto, "x": depth.x, "y": depth.y}));
+    runlog::decision("call", "models", if low == 0.0 { "full depth" } else if low == 1.0 { "low depth" } else { "both" }, "depth of the sample at 200 places decides which learned models judge the calls", json!({"depth": depth.auto, "share_low": low}));
     let step = runlog::begin("call");
     let st = write_vcf(&o, &fa, &regions, build, &sample, total).unwrap_or_else(|e| {
         let _ = std::fs::remove_file(format!("{}.tmp", o.out));
@@ -347,7 +350,7 @@ fn run_cnv(o: Opts) {
     let n = cnv::summary(&v, &seen, &contigs);
     step.end(json!({"segments": v.len(), "pass": n["pass"], "filtered": n["filtered"]}));
     let r2 = |x: f64| (x * 100.0).round() / 100.0;
-    runlog::decision("cnv", "copies of X and Y", &format!("{} and {}", seen.ploidy.0, seen.ploidy.1), "median depth against the autosomes, rounded", json!({"x": seen.x.map(r2), "y": seen.y.map(r2)}));
+    runlog::decision("cnv", "copies of X and Y", &(if seen.x.is_some() { format!("{} and {}", seen.ploidy.0, seen.ploidy.1) } else { "not determined".into() }), "median depth against the autosomes, rounded", json!({"x": seen.x.map(r2), "y": seen.y.map(r2)}));
     runlog::decision("cnv", "noise", &format!("{:.3}", seen.noise), "spread of neighbouring bins of 500 bases, relative to two copies", json!({"reads_per_bin": seen.per_bin}));
     for (f, why) in cnv::FILTERS {
         let k = v.iter().filter(|s| s.filter == f).count();
