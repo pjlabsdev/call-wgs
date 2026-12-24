@@ -489,6 +489,8 @@ fn details_tab(rep: &Value, log: &[Value], de: bool) -> String {
             row("Datensätze in der VCF", "records in the VCF", &rep["records"]),
             row("davon PASS", "of them PASS", &rep["pass"]),
             row("davon verworfen", "of them rejected", &rep["filtered"]),
+            row("SNVs mit Kennzeichen UNSURE", "SNVs with the flag UNSURE", &rep["unsure"]["snv"]),
+            row("andere mit Kennzeichen UNSURE", "others with the flag UNSURE", &rep["unsure"]["indel"]),
             row("Stellen mit zwei verschiedenen Varianten", "sites with two different variants", &rep["multiallelic"]),
             row("Transitionen", "transitions", &rep["ts"]),
             row("Transversionen", "transversions", &rep["tv"]),

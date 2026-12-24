@@ -285,6 +285,59 @@ impl Reader {
     }
 }
 
+/// Mean depth of a sample (mapping quality 5 or more, no duplicates): the median over windows of
+/// 1,000 bases at fixed places of the autosomes, whatever regions are called. Windows without reads
+/// are left out (N, or a file cut to some chromosomes; then more windows on those it has).
+pub fn sample_depth(path: &str, reference: &str, contigs: &[(String, u64)]) -> io::Result<Option<f64>> {
+    use rayon::prelude::*;
+    const WINDOWS: u64 = 200;
+    const SPAN: u64 = 1000;
+    let auto: Vec<(String, u64)> = contigs.iter().filter(|c| c.0.strip_prefix("chr").unwrap_or(&c.0).parse::<u32>().is_ok() && c.1 > SPAN).cloned().collect();
+    let measure = |set: &[(String, u64)]| -> io::Result<Vec<(String, f64)>> {
+        let total: u64 = set.iter().map(|c| c.1).sum();
+        let places: Vec<(String, u64)> = (0..WINDOWS)
+            .filter_map(|i| {
+                let mut x = (2 * i + 1) * total / (2 * WINDOWS);
+                for (n, l) in set {
+                    if x < *l {
+                        return Some((n.clone(), x.min(l - SPAN)));
+                    }
+                    x -= l;
+                }
+                None
+            })
+            .collect();
+        let v: io::Result<Vec<(String, f64)>> = places
+            .par_chunks(25)
+            .map(|p| {
+                let mut r = Reader::open(path, Some(reference))?;
+                p.iter()
+                    .map(|(c, a)| {
+                        let (a, b) = (*a, a + SPAN);
+                        let mut n = 0;
+                        r.fetch(c, a, b, &mut |x| {
+                            if x.flags & 0xF04 == 0 && x.mapq >= 5 {
+                                n += x.end.min(b).saturating_sub(x.start.max(a));
+                            }
+                        })?;
+                        Ok((c.clone(), n as f64 / SPAN as f64))
+                    })
+                    .collect::<io::Result<Vec<_>>>()
+            })
+            .collect::<io::Result<Vec<_>>>()
+            .map(|v| v.concat());
+        Ok(v?.into_iter().filter(|x| x.1 > 0.0).collect())
+    };
+    let mut v = if auto.is_empty() { vec![] } else { measure(&auto)? };
+    if !v.is_empty() && v.len() < WINDOWS as usize / 2 {
+        let some: Vec<_> = auto.into_iter().filter(|c| v.iter().any(|x| x.0 == c.0)).collect();
+        v = measure(&some)?;
+    }
+    let mut d: Vec<f64> = v.into_iter().map(|x| x.1).collect();
+    d.sort_by(f64::total_cmp);
+    Ok(d.get(d.len() / 2).copied())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

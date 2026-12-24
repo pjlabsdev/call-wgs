@@ -205,6 +205,10 @@ fn run_call(o: Opts) {
     let Run { prefix, nt, fa, sample, regions, build, total } = prepare(&o);
     // written under a provisional name and renamed once complete; OUT.vcf.gz is BGZF with a
     // Tabix index (gc-io), anything else plain VCF text
+    let contigs = reads::contigs(&o.bam).unwrap_or_default();
+    let depth = reads::sample_depth(&o.bam, &o.reference, &contigs).unwrap_or_else(|e| fail("CW-E014", &e.to_string()));
+    let low = caller::set_depth(depth);
+    runlog::decision("call", "models", if low == 0.0 { "full depth" } else if low == 1.0 { "low depth" } else { "both" }, "depth of the sample at 200 places decides which learned models judge the calls", json!({"depth": depth, "share_low": low}));
     let step = runlog::begin("call");
     let st = write_vcf(&o, &fa, &regions, build, &sample, total).unwrap_or_else(|e| {
         let _ = std::fs::remove_file(format!("{}.tmp", o.out));
@@ -623,6 +627,7 @@ mod sort_out_tests {
             filter: "PASS".into(),
             fs: 0.0,
             sor: 0.0,
+            conf: None,
             qual: 50.0,
             gt: (0, 1),
             gq: 99,

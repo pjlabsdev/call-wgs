@@ -4,7 +4,9 @@
 
 VCF 4.2, one sample, sorted, with Tabix index. FILTER is `PASS`, or the reasons a record was
 rejected: `ML` (learned model), `QD` (quality per read with the variant below 2), `FS` (strand
-bias). INFO: `FS`, `SOR`. FORMAT: `GT:AD:DP:GQ`. All chromosomes are called as diploid, also X, Y
+bias). INFO: `FS`, `SOR`, and two probabilities of the learned models: `PV`, the variant is real, and `PG`, the
+genotype is right. A record with less than 0.995 in either carries the flag `UNSURE`. It stays `PASS`: most such
+calls are right, but most wrong calls are among them. FORMAT: `GT:AD:DP:GQ`. All chromosomes are called as diploid, also X, Y
 and M.
 
 ## PREFIX.json
@@ -17,6 +19,7 @@ Schema `genome.call.v1`. Variants count when FILTER is PASS.
 | `sample`, `input`, `reference` (`name`, `build`), `regions`, `vcf` | what was called; `regions` is `"all chromosomes"` or a list. `build`: GRCh38, GRCh37, T2T-CHM13v2.0 or unknown, by the length of chromosome 1 |
 | `records`, `pass`, `filtered`, `filters` | records written, passed, rejected, and rejected by filter name |
 | `snv`, `indel`, `insertion`, `deletion`, `other` | `n`, `het`, `hom`. `indel` holds every site with a length change; `other` the sites with two alleles of different kind and substitutions of several bases. `snv` + `insertion` + `deletion` + `other` = `pass` |
+| `unsure` | passed records with the flag `UNSURE`: `snv`, `indel` (everything else) |
 | `multiallelic` | sites with two different variants |
 | `ts`, `tv`, `ts_tv`, `het_hom`, `indel_het_hom` | transitions, transversions, ratios (null without a denominator) |
 | `depth` | mean depth of the autosomes, without duplicates, mapping quality 30 or more |
