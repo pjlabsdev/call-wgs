@@ -1190,7 +1190,7 @@ impl Wide {
         let mut inside = self.depth[a..b].to_vec();
         let mut out: Vec<f32> = self.depth[..a].iter().chain(&self.depth[b..]).copied().collect();
         let (i, o) = (median(&mut inside)?, median(&mut out)?);
-        ((inside.len() as u64 * STEP * 2) >= e - s && out.len() >= 100 && o > 0.0).then(|| i / o)
+        ((inside.len() as u64 * STEP * 2) >= e - s && out.len() >= 100 && o > 0.0).then_some(i / o)
     }
 }
 
@@ -1400,7 +1400,7 @@ pub fn run(o: &Opts, fa: &Fasta) -> io::Result<(Vec<Sv>, Seen)> {
         c.dedup_by(|a, b| a.start == b.start && a.end == b.end && a.ins == b.ins && a.kind == b.kind);
         context(&mut c);
         if std::env::var_os("CALLWGS_SV_ALL").is_none() {
-            judge(&mut c, model.as_ref(), gt_model.as_ref(), min, Some(&wide).filter(|_| whole));
+            judge(&mut c, model.as_ref(), gt_model.as_ref(), min, whole.then_some(&wide));
         }
         all.extend(c);
         crate::reads::forget_references();
