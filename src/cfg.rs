@@ -59,6 +59,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("CALLWGS_SV_MIN", "0.6"),
     ("CALLWGS_SV_WIDE", "1"),
     ("CALLWGS_SV_CROWD", "12"),
+    ("CALLWGS_SV_WHOLE", "1"),
     ("CALLWGS_SV_SPAN", "1"),
     ("CALLWGS_SV_SPLIT", "1"),
     ("CALLWGS_CNV_SWITCH", "20"),

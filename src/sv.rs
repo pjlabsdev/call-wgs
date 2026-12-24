@@ -1164,10 +1164,40 @@ impl Sv {
     }
 }
 
+/// reads over every 1,000 bases of a region; NaN where the reference is mostly N
+struct Wide {
+    from: u64,
+    depth: Vec<f32>,
+}
+
+const STEP: u64 = 1000;
+
+impl Wide {
+    /// Median depth of `s..e` against the median of the rest of the region; none when less than half
+    /// of `s..e` or fewer than 100 bins next to it can be judged. The feature F_DEPTH takes eight
+    /// places of the event and the 5,000 bases at its ends: one satellite among the eight, or an end
+    /// in a gap, and a duplication of 135,000,000 bases seemed to have the depth of three copies
+    /// (HG002 chr5, median over the whole stretch 1.00).
+    fn ratio(&self, s: u64, e: u64) -> Option<f64> {
+        let bin = |p: u64| (p.saturating_sub(self.from).div_ceil(STEP) as usize).min(self.depth.len());
+        let (a, b) = (bin(s), (e.saturating_sub(self.from) / STEP) as usize);
+        let b = b.clamp(a, self.depth.len());
+        let median = |v: &mut Vec<f32>| {
+            v.retain(|x| !x.is_nan());
+            let m = v.len() / 2;
+            (!v.is_empty()).then(|| *v.select_nth_unstable_by(m, f32::total_cmp).1 as f64)
+        };
+        let mut inside = self.depth[a..b].to_vec();
+        let mut out: Vec<f32> = self.depth[..a].iter().chain(&self.depth[b..]).copied().collect();
+        let (i, o) = (median(&mut inside)?, median(&mut out)?);
+        ((inside.len() as u64 * STEP * 2) >= e - s && out.len() >= 100 && o > 0.0).then(|| i / o)
+    }
+}
+
 /// Probability of every variant, and of several descriptions of one event the most probable:
 /// repeats give the same insertion or deletion at several places. A second one stays when both are
 /// heterozygous and of different length (two haplotypes).
-fn judge(v: &mut Vec<Sv>, model: Option<&crate::gbdt::Model>, gt: Option<&crate::gbdt::Model>, min: f32) {
+fn judge(v: &mut Vec<Sv>, model: Option<&crate::gbdt::Model>, gt: Option<&crate::gbdt::Model>, min: f32, wide: Option<&Wide>) {
     for x in v.iter_mut() {
         let own = (1.0 - 10f64.powf(-x.qual.max(0.0) / 10.0)) as f32;
         // The truth sets hold no inversions and hardly any large events, so nothing is learned for
@@ -1181,6 +1211,9 @@ fn judge(v: &mut Vec<Sv>, model: Option<&crate::gbdt::Model>, gt: Option<&crate:
         };
         if let (Some(r), true) = (rule, model.is_some()) {
             x.prob = own;
+            // the depth of the whole stretch, not only of eight places in it
+            let whole = wide.filter(|_| r == "PASS" && x.kind != Kind::Inv).and_then(|w| w.ratio(x.start, x.end));
+            let r = if whole.is_some_and(|d| if x.kind == Kind::Dup { d < 1.25 } else { d > 0.75 }) { "Depth" } else { r };
             // the fragments must speak for the event as a whole, not only the fixed numbers
             x.filter = if r == "PASS" && own < min { "LowQual" } else { r };
             continue;
@@ -1298,6 +1331,7 @@ pub fn run(o: &Opts, fa: &Fasta) -> io::Result<(Vec<Sv>, Seen)> {
     let last = std::sync::Mutex::new(std::time::Instant::now());
     let since = crate::runlog::secs();
     let mut all = vec![];
+    let whole = crate::cfg::var("CALLWGS_SV_WHOLE").is_ok_and(|v| v != "0");
     for (chrom, rs, re) in o.regions {
         let seq = fa.contig(chrom)?;
         let mut chunks = vec![];
@@ -1306,7 +1340,7 @@ pub fn run(o: &Opts, fa: &Fasta) -> io::Result<(Vec<Sv>, Seen)> {
             chunks.push((s, (s + CHUNK).min(*re)));
             s += CHUNK;
         }
-        let r: Vec<io::Result<Vec<Sv>>> = chunks
+        let r: Vec<io::Result<(Vec<Sv>, Vec<f32>)>> = chunks
             .par_iter()
             .with_max_len(1)
             .map_init(
@@ -1315,10 +1349,22 @@ pub fn run(o: &Opts, fa: &Fasta) -> io::Result<(Vec<Sv>, Seen)> {
                     let rd = rd.as_mut().map_err(|e| io::Error::new(e.kind(), e.to_string()))?;
                     let mut v = vec![];
                     let mut cov = crate::stats::chunk(&seq, s, e, &[]);
+                    let mut bins = vec![0f32; (e - s).div_ceil(STEP) as usize];
                     rd.fetch(chrom, s.saturating_sub(PAD), (e + PAD).min(seq.len() as u64), &mut |r| {
                         crate::stats::read(&mut cov, &r, s, e);
+                        let (a, b) = (r.start.max(s), r.end.min(e));
+                        if r.flags & 0xF04 == 0 && a < b {
+                            for i in (a - s) / STEP..=(b - 1 - s) / STEP {
+                                bins[i as usize] += (b.min(s + (i + 1) * STEP) - a.max(s + i * STEP)) as f32;
+                            }
+                        }
                         v.push(r)
                     })?;
+                    for (i, n) in bins.iter_mut().enumerate() {
+                        let a = s as usize + i * STEP as usize;
+                        let known = seq[a..(a + STEP as usize).min(e as usize)].iter().filter(|b| !b.eq_ignore_ascii_case(&b'N')).count();
+                        *n = if known as u64 * 2 > STEP { *n / known as f32 } else { f32::NAN };
+                    }
                     let mut failed = None;
                     let mut remote = |tid: i32, a: u64, b: u64, f: &mut dyn FnMut(Read)| {
                         let Some(c) = names.get(tid as usize) else { return };
@@ -1339,19 +1385,22 @@ pub fn run(o: &Opts, fa: &Fasta) -> io::Result<(Vec<Sv>, Seen)> {
                         *l = std::time::Instant::now();
                         crate::runlog::progress("sv", count[5].load(Relaxed), total, since);
                     }
-                    failed.map_or(Ok(v), Err)
+                    failed.map_or(Ok((v, bins)), Err)
                 },
             )
             .collect();
         let mut c: Vec<Sv> = vec![];
+        let mut wide = Wide { from: *rs, depth: vec![] };
         for x in r {
-            c.extend(x?);
+            let (v, bins) = x?;
+            c.extend(v);
+            wide.depth.extend(bins);
         }
         c.sort_by(|a, b| (a.start, a.end, &a.ins).cmp(&(b.start, b.end, &b.ins)));
         c.dedup_by(|a, b| a.start == b.start && a.end == b.end && a.ins == b.ins && a.kind == b.kind);
         context(&mut c);
         if std::env::var_os("CALLWGS_SV_ALL").is_none() {
-            judge(&mut c, model.as_ref(), gt_model.as_ref(), min);
+            judge(&mut c, model.as_ref(), gt_model.as_ref(), min, Some(&wide).filter(|_| whole));
         }
         all.extend(c);
         crate::reads::forget_references();
@@ -1370,7 +1419,7 @@ pub const FILTERS: [(&str, &str); 4] = [
 pub const SCHEMA: &str = "genome.sv.v1";
 /// lower bounds of the length classes
 const SIZES: [usize; 7] = [50, 100, 300, 1000, 5000, 20_000, 100_000];
-/// events listed one by one in the result, the longest first
+/// events listed one by one in the result
 const LISTED: usize = 50;
 
 fn name(k: Kind) -> &'static str {
@@ -1380,6 +1429,19 @@ fn name(k: Kind) -> &'static str {
         Kind::Dup => "duplication",
         Kind::Inv => "inversion",
     }
+}
+
+/// The `n` longest events, the sure ones first: half of the places for each group, and those one
+/// group leaves for the other. By length alone the table of a report holds the unsure ones only.
+pub fn longest<'a, T>(v: &[&'a T], n: usize, unsure: impl Fn(&T) -> bool, len: impl Fn(&T) -> u64) -> Vec<&'a T> {
+    let (mut u, mut s): (Vec<&T>, Vec<&T>) = v.iter().copied().partition(|x| unsure(x));
+    for g in [&mut u, &mut s] {
+        g.sort_by_key(|x| std::cmp::Reverse(len(x)));
+    }
+    s.truncate(n - u.len().min(n / 2));
+    u.truncate(n - s.len());
+    s.extend(u);
+    s
 }
 
 /// numbers of a run for PREFIX.json; variants count when FILTER is PASS
@@ -1403,12 +1465,9 @@ pub fn counts(v: &[Sv], regions: &[(String, u64, u64)]) -> serde_json::Value {
             json!({"contig": c, "deletion": n(Kind::Del), "insertion": n(Kind::Ins), "duplication": n(Kind::Dup), "inversion": n(Kind::Inv)})
         })
         .collect();
-    let mut long = pass;
-    long.sort_by_key(|v| std::cmp::Reverse(v.len));
-    o["longest"] = long
+    o["longest"] = longest(&pass, LISTED, |v| v.unsure(), |v| v.len as u64)
         .iter()
-        .take(LISTED)
-        .map(|x| json!({"contig": x.chrom, "start": x.start + 1, "end": x.end.max(x.start + 1), "kind": name(x.kind), "length": x.len, "gt": format!("{}/{}", x.gt.0, x.gt.1), "alt": x.alt, "ref": x.refc, "p": (x.prob as f64 * 1000.0).round() / 1000.0}))
+        .map(|x| json!({"contig": x.chrom, "start": x.start + 1, "end": x.end.max(x.start + 1), "kind": name(x.kind), "length": x.len, "gt": format!("{}/{}", x.gt.0, x.gt.1), "alt": x.alt, "ref": x.refc, "unsure": x.unsure(), "p": x.gt_prob.map(|_| (x.prob as f64 * 1000.0).round() / 1000.0)}))
         .collect();
     o
 }
@@ -1494,6 +1553,26 @@ mod tests {
     /// reads that the aligner clipped although both ends fit
     fn reads(hap: &[u8], from: std::ops::Range<usize>, clip: u32) -> Vec<Read> {
         from.map(|a| Read { name: vec![a as u8], flags: 0, tid: 0, start: a as u64, end: a as u64 + 150 - clip as u64, mapq: 60, cigar: vec![(Op::Match, 150 - clip), (Op::SoftClip, clip)], mate_tid: 0, mate_start: 0, tlen: 0, seq: hap[a..a + 150].to_vec(), qual: vec![35; 150] }).collect()
+    }
+
+    /// one satellite in a long stretch does not make a duplication; gaps of the reference do not count
+    #[test]
+    fn depth_of_the_whole_stretch() {
+        let mut w = Wide { from: 0, depth: vec![30.0; 1000] };
+        w.depth[300..310].fill(900.0);
+        w.depth[500..550].fill(f32::NAN);
+        w.depth[700..800].fill(45.0);
+        assert_eq!(w.ratio(200_500, 600_500), Some(1.0));
+        assert_eq!(w.ratio(700_000, 800_000), Some(1.5));
+        assert_eq!((w.ratio(500_000, 550_000), w.ratio(5_000, 990_000), w.ratio(990_000, 1_200_000)), (None, None, None));
+    }
+
+    /// half of the places for the sure ones, however short, and the rest filled up
+    #[test]
+    fn longest_sure_first() {
+        let v = [10u64, 900, 20, 800, 700, 30];
+        let l = |n| longest(&v.iter().collect::<Vec<_>>(), n, |x| *x > 100, |x| *x).into_iter().copied().collect::<Vec<_>>();
+        assert_eq!((l(4), l(20)), (vec![30, 20, 900, 800], vec![30, 20, 10, 900, 800, 700]));
     }
 
     /// 60 more bases of a short repeat, inside every read

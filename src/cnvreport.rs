@@ -16,8 +16,8 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("f-unsure", "Unsichere Deletionen (Kennzeichen UNSURE in der VCF): { $n } von { $all }, meist kürzer als 5 000 Basen", "Unsure deletions (flag UNSURE in the VCF): { $n } of { $all }, most of them shorter than 5,000 bases"),
     ("f-absent", "Ohne Reads in dieser Datei, deshalb ohne Aussage: { $contigs }", "Without reads in this file, therefore without a statement: { $contigs }"),
     ("f-sex", "Kopien der Geschlechtschromosomen: X { $x }, Y { $y }", "Copies of the sex chromosomes: X { $x }, Y { $y }"),
-    ("f-large", "Größter Bereich mit abweichender Kopienzahl: { $contig }, { $len } Basen, Kopienzahl { $copies }", "Largest region with a different copy number: { $contig }, { $len } bases, copy number { $copies }"),
-    ("t-longest", "Die längsten Bereiche", "The longest regions"),
+    ("f-large", "Größter sicherer Bereich mit abweichender Kopienzahl: { $contig }, { $len } Basen, Kopienzahl { $copies }", "Largest sure region with a different copy number: { $contig }, { $len } bases, copy number { $copies }"),
+    ("t-longest", "Die längsten Bereiche, sichere zuerst", "The longest regions, sure ones first"),
     ("t-contigs", "Bereiche je Chromosom", "Regions per chromosome"),
     ("c-profile", "Kopien entlang des Genoms", "Copies along the genome"),
     ("ax-pos", "Position (je Punkt 1 Mb)", "position (1 Mb per point)"),
@@ -29,6 +29,9 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("col-length", "Länge", "Length"),
     ("col-copies", "Kopien", "Copies"),
     ("col-normal", "üblich", "Normal"),
+    ("col-sure", "Sicherheit", "Certainty"),
+    ("k-sure", "sicher", "sure"),
+    ("k-unsure", "unsicher", "unsure"),
     ("col-measured", "gemessen", "Measured"),
     ("k-deletion", "Deletion", "Deletion"),
     ("k-duplication", "Duplikation", "Duplication"),
@@ -75,19 +78,19 @@ pub fn fields(rep: &Value, file: &str) -> Vec<(&'static str, Value)> {
     if !absent.is_empty() {
         findings.push(json!({"id": "absent", "text": tx("f-absent", json!({"contigs": absent.join(", ")})), "certainty": {"level": "certain"}, "source": src("contigs_without_reads")}));
     }
-    if let Some(x) = longest.first() {
+    if let Some(x) = longest.first().filter(|x| x["unsure"] == false) {
         findings.push(json!({"id": "large", "text": tx("f-large", json!({"contig": x["contig"], "len": num(&x["length"]), "copies": x["copies"]})), "certainty": {"level": "partial"}, "source": src("longest")}));
     }
     if rep["copies_x"].is_number() && rep["copies_y"].is_number() {
         findings.push(json!({"id": "sex", "text": tx("f-sex", json!({"x": rep["ploidy_x"], "y": rep["ploidy_y"]})), "certainty": {"level": "certain"}, "source": src("ploidy_x")}));
     }
     let col = |ks: &[&str]| ks.iter().map(|x| k(x)).collect::<Vec<_>>();
-    let rows: Vec<Value> = longest.iter().map(|x| json!([x["contig"], x["start"], x["end"], k(&format!("k-{}", x["kind"].as_str().unwrap_or(""))), x["length"], x["copies"], x["normal"], x["measured"]])).collect();
+    let rows: Vec<Value> = longest.iter().map(|x| json!([x["contig"], x["start"], x["end"], k(&format!("k-{}", x["kind"].as_str().unwrap_or(""))), x["length"], k(if x["unsure"] == true { "k-unsure" } else { "k-sure" }), x["copies"], x["normal"], x["measured"]])).collect();
     let contigs: Vec<Value> = rep["contigs"].as_array().unwrap_or(&empty).iter().map(|c| json!([c["contig"], c["deletion"], c["duplication"]])).collect();
     let points: Vec<Value> = rep["contigs"].as_array().unwrap_or(&empty).iter().flat_map(|c| c["profile"].as_array().into_iter().flatten().enumerate().map(|(i, v)| (json!(format!("{}:{i}", c["contig"].as_str().unwrap_or(""))), v.clone())).collect::<Vec<_>>()).map(|p| json!([p.0, p.1])).collect();
     let results = json!([
         {"id": "profile", "kind": "chart", "title": k("c-profile"), "chart": {"type": "scatter", "x": {"label": k("ax-pos"), "values": points.iter().map(|p| p[0].clone()).collect::<Vec<_>>()}, "y": {"label": k("ax-copies"), "values": points.iter().map(|p| p[1].clone()).collect::<Vec<_>>()}}},
-        {"id": "longest", "kind": "table", "title": k("t-longest"), "columns": col(&["col-contig", "col-start", "col-end", "col-kind", "col-length", "col-copies", "col-normal", "col-measured"]), "rows": rows},
+        {"id": "longest", "kind": "table", "title": k("t-longest"), "columns": col(&["col-contig", "col-start", "col-end", "col-kind", "col-length", "col-sure", "col-copies", "col-normal", "col-measured"]), "rows": rows},
         {"id": "contigs", "kind": "table", "title": k("t-contigs"), "columns": col(&["col-contig", "k-deletion", "k-duplication"]), "rows": contigs},
     ]);
     let (reads, noise) = (rep["reads_per_bin"].as_f64(), rep["noise"].as_f64());
