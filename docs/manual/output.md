@@ -9,7 +9,8 @@ QUAL 0). INFO: `FS`, `SOR`, and two probabilities of the learned models: `PV`, t
 genotype is right. A record with less than 0.995 in either carries the flag `UNSURE`, and so does one with
 `DOUBT`, where the reads themselves speak against the genotype: `SHARE` (fewer reads carry the SNV than fits a
 heterozygous genotype, as in a mutation of only some cells), `FEW` (homozygous, but too few reads to rule out a second
-allele), `LENGTH` (many reads show another length of the indel), `NEAR` (next to an unsure indel), `COPIES` (two alleles on X or Y of a man or on
+allele), `LENGTH` (many reads show another length of the indel), `NEAR` (next to an unsure indel), `OVERLAP` (an SNV under
+a possible deletion was called there), `COPIES` (two alleles on X or Y of a man or on
 chrM, or a call on Y in a woman). It stays `PASS`: most such
 calls are right, but most wrong calls are among them. FORMAT: `GT:AD:DP:GQ`. All chromosomes are called as diploid, also X, Y
 and M.

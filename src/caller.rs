@@ -1437,6 +1437,12 @@ static PRIOR12: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cf
 
 static CONFLICT_SEQ: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CONFLICT_SEQ").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
+/// CALLWGS_CONFLICT_SNV=1: an SNV that at least CALLWGS_CONFLICT_SEQ fragments show stays a candidate
+/// when an assembled deletion covers it, as an indel does; it can lie on the other allele. Where
+/// it is called, all calls of its cluster are unsure (DOUBT=OVERLAP): the SNV can also come from
+/// reads placed wrongly over the deletion.
+static CONFLICT_SNV: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CONFLICT_SNV").is_ok_and(|v| v == "1"));
+
 static SAME_SEQ: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SAME_SEQ").is_ok_and(|v| v == "1"));
 
 /// CALLWGS_SAME_SEQ=1: of haplotypes with the same sequence only the simplest one stays. Two SNVs in
@@ -1773,6 +1779,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
         // An alignment candidate that overlaps an assembled event without being it is another
         // representation of that allele and is left out (representations must not be mixed).
         let no_overlap = |set: &[usize]| set.iter().enumerate().all(|(x, &i)| set[x + 1..].iter().all(|&j| !overlaps(&cl[i], &cl[j])));
+        let covered = std::cell::RefCell::new(vec![]);
         let conflict: Vec<bool> = (0..n_sub)
             .map(|i| {
                 asm_haps.iter().flatten().any(|e| {
@@ -1785,8 +1792,15 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     // the assembly kept only one of the two alleles)
                     // only well supported candidates (CALLWGS_CONFLICT_SEQ=N fragments): noise
                     // indels of a few reads in repeats crowded out the assembled haplotypes
-                    if *CONFLICT_SEQ == 0 || cands.get(&cl[i]).map_or(0, |c| c.0) < *CONFLICT_SEQ || e.r#ref.len() == e.alt.len() || cl[i].r#ref.len() == cl[i].alt.len() {
+                    if *CONFLICT_SEQ == 0 || cands.get(&cl[i]).map_or(0, |c| c.0) < *CONFLICT_SEQ || e.r#ref.len() == e.alt.len() {
                         return true;
+                    }
+                    if cl[i].r#ref.len() == cl[i].alt.len() {
+                        let keep = *CONFLICT_SNV && e.r#ref.len() > e.alt.len();
+                        if keep {
+                            covered.borrow_mut().push(i);
+                        }
+                        return !keep;
                     }
                     let a = e.pos.min(cl[i].pos).saturating_sub(60).max(off);
                     let b = (e.pos + e.r#ref.len() as u64).max(cl[i].pos + cl[i].r#ref.len() as u64);
@@ -2014,6 +2028,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             sites.push(merged);
         }
         sites.sort();
+        let (first_call, mut covered_called) = (calls.len(), false);
         for site in sites {
             // the site's alleles are the distinct combinations of its events on the haplotypes (an
             // assembled complex allele can hold several events of one site)
@@ -2355,6 +2370,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                 _ => None,
             };
             let feat = if *FEATURES { feat } else { vec![] };
+            covered_called |= [bx, by].iter().any(|&a| a > 0 && sigs[a - 1].iter().any(|i| covered.borrow().contains(i)));
             for (allele, alts, gt) in records {
                 let gt = if flip { if gt == (0, 1) { (1, 1) } else if gt == (1, 1) { (0, 1) } else { gt } } else { gt };
                 n_calls.set(n_calls.get() + 1);
@@ -2391,6 +2407,9 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     feat: feat.clone(),
                 });
             }
+        }
+        if covered_called {
+            calls[first_call..].iter_mut().filter(|c| c.conf.is_some() && c.doubt.is_empty()).for_each(|c| c.doubt = "OVERLAP");
         }
     }
     calls.sort_by_key(|a| (a.allele.pos, a.filter == "Strand"));
@@ -2441,7 +2460,7 @@ pub fn write_vcf_header(f: &mut dyn std::io::Write, sample: &str, contigs: &[(St
         writeln!(f, "##INFO=<ID=PV,Number=1,Type=Float,Description=\"Probability of the learned model that the variant is real\">")?;
         writeln!(f, "##INFO=<ID=PG,Number=1,Type=Float,Description=\"Probability of the learned model that the genotype is right, given a real variant\">")?;
         writeln!(f, "##INFO=<ID=UNSURE,Number=0,Type=Flag,Description=\"PV or PG below {} (CALLWGS_SURE), or DOUBT\">", *SURE)?;
-        writeln!(f, "##INFO=<ID=DOUBT,Number=1,Type=String,Description=\"SHARE: fewer reads carry the SNV than fits a heterozygous genotype; FEW: too few reads to rule out a second allele; LENGTH: many reads show another length than the genotype; NEAR: next to an unsure indel; COPIES: two alleles where the sample has one copy, or a call where it has none\">")?;
+        writeln!(f, "##INFO=<ID=DOUBT,Number=1,Type=String,Description=\"SHARE: fewer reads carry the SNV than fits a heterozygous genotype; FEW: too few reads to rule out a second allele; LENGTH: many reads show another length than the genotype; NEAR: next to an unsure indel; OVERLAP: an SNV under a possible deletion was called there; COPIES: two alleles where the sample has one copy, or a call where it has none\">")?;
     }
     writeln!(f, "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">")?;
     writeln!(f, "##FORMAT=<ID=AD,Number=R,Type=Integer,Description=\"Reads supporting REF and ALT (pair-HMM likelihood ratio > 0.2 log10)\">")?;

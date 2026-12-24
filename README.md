@@ -15,8 +15,8 @@ Errors (missed plus false variants) against GIAB v4.2.1, counted with RTG vcfeva
 |---|---|---|---|---|
 | HG006 | 2239 | 3466 | 658 | 728 |
 | HG007 | 1814 | 2869 | 504 | 613 |
-| HG003 | 355 | 1109 | 79 | 135 |
-| HG004 | 369 | 1183 | 120 | 199 |
+| HG003 | 357 | 1109 | 73 | 135 |
+| HG004 | 367 | 1183 | 103 | 199 |
 
 HG006 and HG007 (30x, chr11) are unseen: the chromosome served for training or settings in no sample, and it was
 measured once. Most of the remaining errors are missed variants, many at places with few reads. Settings of call-wgs

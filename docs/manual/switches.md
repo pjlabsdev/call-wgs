@@ -46,6 +46,7 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_SW_BAND` | 32 | band of the haplotype alignment; falls back to the full matrix at its edge (same result) |
 | `CALLWGS_GCIO_BAM` | 1 | `0`: read BAM with noodles instead of gc-io (same result, slower) |
 | `CALLWGS_READ_RETRY` | 5 | after a read error of the disk, open the file again and go on at the same record, up to this many times (waits of 1, 2, 5, 10 and 30 s, also when the file is missing or shorter than at the start; damaged content twice more, after 5 and 10 s). Every try is in the run log. `0`: stop at the first error |
+| `CALLWGS_CONFLICT_SNV` | 1 | an SNV with as many fragments as `CALLWGS_CONFLICT_SEQ` asks for stays a candidate under an assembled deletion; where it is called, the calls of its cluster get `UNSURE;DOUBT=OVERLAP`; `0`: it is dropped |
 | `CALLWGS_CONFLICT_SEQ` | 3 | fragments an allele needs to stay a candidate when the assembly at the same place holds only another sequence |
 | `CALLWGS_CL_REST` | 20 | SNVs beyond the five best supported candidates of a cluster are judged as a cluster of their own, unless an indel is called within 60 bases or there are more than this many of them (satellites of the centromeres; those are dropped without a record); `0`: all dropped |
 | `CALLWGS_CLIP_TRIGGER` | 3 | reads soft-clipped within 10 bases of each other that open a cluster for the assembly, for long insertions |

@@ -49,6 +49,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("CALLWGS_CL_REST", "20"),
     ("CALLWGS_SPLIT_PARTS", "1"),
     ("CALLWGS_SAME_SEQ", "1"),
+    ("CALLWGS_CONFLICT_SNV", "1"),
     ("CALLWGS_STRAND_KEEP", "1"),
     ("CALLWGS_LOW_DEPTH", "10"),
     ("CALLWGS_SV_MIN", "0.6"),
