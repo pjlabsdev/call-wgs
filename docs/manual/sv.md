@@ -26,7 +26,8 @@ paired ends. Options, exit codes and written files are those of [call](call.md);
 
 Inversions, duplications given as `<DUP>` and deletions above 50,000 bases hardly occur in the truth
 sets, so nothing is learned for them. They pass by fixed rules: both breakpoints of an inversion
-found (else `OneSide`), read depth that fits the kind (else `Depth`), at least 5 fragments, clear
+found (else `OneSide`), read depth that fits the kind, both at eight places and over the whole stretch
+against the rest of the chromosome (else `Depth`), at least 5 fragments, clear
 mapping and fragments that on the whole speak for the event (else `LowQual`).
 
 More than 12 calls within 50,000 bases on either side get the FILTER `Crowded`: in the satellites of
@@ -56,7 +57,7 @@ Schema `genome.sv.v1`. `tool` to `vcf` as in [output](output.md), and:
 | `records`, `pass`, `filtered` | records written, passed, rejected |
 | `deletion`, `insertion`, `duplication`, `inversion` | `n`, `unsure` (with the flag `UNSURE`), `het`, `hom`, `sizes` (number per length class) |
 | `size_from` | lower ends of the length classes |
-| `longest` | the 50 longest that passed |
+| `longest` | 50 that passed: the longest sure ones, then the longest unsure ones (`unsure`), 25 each unless one group has fewer. `p`: probability by the learned model, null for kinds judged by rules |
 | `contigs` | numbers per chromosome |
 | `depth`, `library` | mean depth; median and spread of the fragment length |
 | `breakpoints`, `candidates`, `threshold` | places looked at, assembled variants, smallest probability for PASS |

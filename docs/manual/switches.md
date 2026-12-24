@@ -61,6 +61,7 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_SV_MIN` | 0.6 | `sv`: smallest probability of the learned model for PASS |
 | `CALLWGS_SV_WIDE` | 1 | `sv`: `0`: the other end is only looked for within 20,000 bases, not at the places the pairs point to |
 | `CALLWGS_SV_CROWD` | 12 | `sv`: more calls than this within 50,000 bases on either side get the filter Crowded; `0`: no such filter |
+| `CALLWGS_SV_WHOLE` | 1 | `sv`: large duplications and deletions above 50,000 bases need the read depth of their kind over the whole stretch (median of all windows of 1,000 bases against the rest of the chromosome); `0`: only at eight places |
 | `CALLWGS_SV_SPAN` | 1 | `sv`: `0`: no search for variants that lie inside single reads |
 | `CALLWGS_SV_SPLIT` | 1 | `sv`: `0`: a replaced stretch counts only with its change of length |
 | `CALLWGS_SV_MODEL`, `CALLWGS_SV_GT_MODEL` | 1 | `sv`: learned models for real or false and for the genotype; `0`: none, or a file |

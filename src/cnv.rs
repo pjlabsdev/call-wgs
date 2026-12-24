@@ -299,15 +299,14 @@ pub fn summary(v: &[Segment], seen: &Seen, contigs: &[(String, u64)]) -> Value {
         let sizes: Vec<usize> = (0..SIZES.len()).map(|i| v.iter().filter(|s| { let l = s.end - s.start; l >= SIZES[i] && SIZES.get(i + 1).is_none_or(|e| l < *e) }).count()).collect();
         json!({"n": v.len(), "unsure": v.iter().filter(|s| unsure(s)).count(), "bases": v.iter().map(|s| s.end - s.start).sum::<u64>(), "sizes": sizes})
     };
-    let mut by_len = pass.clone();
-    by_len.sort_by_key(|s| std::cmp::Reverse(s.end - s.start));
+    let long = crate::sv::longest(&pass, 20, unsure, |s| s.end - s.start);
     json!({
         "records": v.len(), "pass": pass.len(), "filtered": v.len() - pass.len(),
         "deletion": of("deletion"), "duplication": of("duplication"), "size_from": SIZES,
         "reads": seen.reads, "bin": WIN * PER_BIN as u64, "reads_per_bin": seen.per_bin, "noise": (seen.noise * 1000.0).round() / 1000.0,
         "without_reads": (seen.empty * 1000.0).round() / 1000.0, "contigs_without_reads": seen.absent,
         "copies_x": seen.x.map(r2), "copies_y": seen.y.map(r2), "ploidy_x": seen.x.map(|_| seen.ploidy.0), "ploidy_y": seen.y.map(|_| seen.ploidy.1),
-        "longest": by_len.iter().take(20).map(|s| json!({"contig": s.chrom, "start": s.start + 1, "end": s.end, "kind": kind(s), "length": s.end - s.start, "copies": s.cn, "normal": s.normal, "measured": r2(s.copies)})).collect::<Vec<_>>(),
+        "longest": long.iter().map(|s| json!({"contig": s.chrom, "start": s.start + 1, "end": s.end, "kind": kind(s), "length": s.end - s.start, "copies": s.cn, "normal": s.normal, "measured": r2(s.copies), "unsure": unsure(s)})).collect::<Vec<_>>(),
         "contigs": contigs.iter().zip(&seen.profile).map(|(c, p)| {
             let n = |k: &str| pass.iter().filter(|s| s.chrom == c.0 && kind(s) == k).count();
             json!({"contig": c.0, "deletion": n("deletion"), "duplication": n("duplication"), "profile": p.iter().map(|x| if x.is_nan() { Value::Null } else { json!(r2(*x)) }).collect::<Vec<_>>()})

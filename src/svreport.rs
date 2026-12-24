@@ -16,7 +16,7 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("f-depth", "Mittlere Lesetiefe: { $v }x (ohne Duplikate, Mapping-Qualität ab 30)", "Mean read depth: { $v }x (without duplicates, mapping quality 30 or more)"),
     ("f-missed", "Mit kurzen Reads bleibt der größere Teil der Strukturvarianten unsichtbar: Im Vergleich mit HG002 wurden { $found } von { $all } gefunden. Fehlt eine Variante hier, ist sie nicht ausgeschlossen.", "Short reads miss the larger part of the structural variants: in the comparison with HG002, { $found } of { $all } were found. A variant that is not listed here is not ruled out."),
     ("t-kinds", "Varianten nach Art", "Variants by kind"),
-    ("t-longest", "Die längsten Varianten", "The longest variants"),
+    ("t-longest", "Die längsten Varianten, sichere zuerst", "The longest variants, sure ones first"),
     ("t-contigs", "Varianten je Chromosom", "Variants per chromosome"),
     ("c-sizes", "Länge der Varianten", "Length of the variants"),
     ("ax-size", "Länge in Basen, ab", "length in bases, from"),
@@ -32,6 +32,9 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("col-gt", "Genotyp", "Genotype"),
     ("col-reads", "Fragmente mit / ohne", "Fragments with / without"),
     ("col-p", "Wahrscheinlichkeit", "Probability"),
+    ("col-sure", "Sicherheit", "Certainty"),
+    ("k-sure", "sicher", "sure"),
+    ("k-unsure", "unsicher", "unsure"),
     ("k-deletion", "Deletion", "Deletion"),
     ("k-insertion", "Insertion", "Insertion"),
     ("k-duplication", "Duplikation", "Duplication"),
@@ -76,13 +79,13 @@ pub fn fields(rep: &Value, file: &str) -> Vec<(&'static str, Value)> {
     }
     let col = |ks: &[&str]| ks.iter().map(|x| k(x)).collect::<Vec<_>>();
     let kinds: Vec<Value> = KINDS.iter().map(|p| json!([k(&format!("k-{p}")), rep[p]["n"], rep[p]["het"], rep[p]["hom"]])).collect();
-    let longest: Vec<Value> = rep["longest"].as_array().unwrap_or(&empty).iter().map(|x| json!([x["contig"], x["start"], x["end"], k(&format!("k-{}", x["kind"].as_str().unwrap_or(""))), x["length"], x["gt"], format!("{} / {}", x["alt"], x["ref"]), x["p"]])).collect();
+    let longest: Vec<Value> = rep["longest"].as_array().unwrap_or(&empty).iter().map(|x| json!([x["contig"], x["start"], x["end"], k(&format!("k-{}", x["kind"].as_str().unwrap_or(""))), x["length"], k(if x["unsure"] == true { "k-unsure" } else { "k-sure" }), x["gt"], format!("{} / {}", x["alt"], x["ref"]), x["p"]])).collect();
     let contigs: Vec<Value> = rep["contigs"].as_array().unwrap_or(&empty).iter().map(|c| json!([c["contig"], c["deletion"], c["insertion"], c["duplication"], c["inversion"]])).collect();
     let sizes: Vec<u64> = (0..rep["size_from"].as_array().map_or(0, |s| s.len())).map(|i| KINDS.iter().map(|p| rep[p]["sizes"][i].as_u64().unwrap_or(0)).sum()).collect();
     let results = json!([
         {"id": "kinds", "kind": "table", "title": k("t-kinds"), "columns": col(&["col-kind", "col-n", "col-het", "col-hom"]), "rows": kinds},
         {"id": "sizes", "kind": "chart", "title": k("c-sizes"), "chart": {"type": "bar", "x": {"label": k("ax-size"), "values": rep["size_from"]}, "y": {"label": k("ax-n"), "values": sizes}}},
-        {"id": "longest", "kind": "table", "title": k("t-longest"), "columns": col(&["col-contig", "col-start", "col-end", "col-kind", "col-length", "col-gt", "col-reads", "col-p"]), "rows": longest},
+        {"id": "longest", "kind": "table", "title": k("t-longest"), "columns": col(&["col-contig", "col-start", "col-end", "col-kind", "col-length", "col-sure", "col-gt", "col-reads", "col-p"]), "rows": longest},
         {"id": "contigs", "kind": "table", "title": k("t-contigs"), "columns": col(&["col-contig", "k-deletion", "k-insertion", "k-duplication", "k-inversion"]), "rows": contigs},
     ]);
     let frag = rep["library"]["median"].as_f64();

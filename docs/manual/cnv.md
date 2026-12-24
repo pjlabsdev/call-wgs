@@ -49,7 +49,7 @@ Schema `genome.cnv.v1`. `tool` to `vcf` as in [output](output.md), and:
 | `reads`, `bin`, `reads_per_bin`, `noise` | reads counted, bases per bin, reads per bin at two copies, spread of a bin relative to that |
 | `copies_x`, `copies_y`, `ploidy_x`, `ploidy_y` | copies of X and Y as measured and rounded (null without the chromosome) |
 | `without_reads`, `contigs_without_reads` | fraction of the bins with known bases that no read starts in (without Y), chromosomes without any read; above 0.05 the quality in the report is not met |
-| `longest` | the 20 longest that passed: `copies`, `normal`, `measured` |
+| `longest` | 20 that passed: the longest sure ones, then the longest unsure ones, 10 each unless one group has fewer: `copies`, `normal`, `measured`, `unsure` |
 | `contigs` | per chromosome: `deletion`, `duplication`, `profile` (median copies of every million bases) |
 
 ## Limits
