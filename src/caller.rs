@@ -1437,6 +1437,8 @@ static PRIOR12: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cf
 
 static CONFLICT_SEQ: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CONFLICT_SEQ").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
+static CL_REST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CL_REST").is_ok_and(|v| v == "1"));
+
 static CLIP_TRIGGER: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CLIP_TRIGGER").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
 static MAX_DEPTH: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_MAX_DEPTH").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
@@ -1567,7 +1569,19 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
     clusters.retain(|c| c[0].pos >= start && c[0].pos < end);
     let mut calls = vec![];
     let n_calls = std::cell::Cell::new(0usize);
-    for cl0 in clusters {
+    // the second value: candidates that did not fit into their cluster (CALLWGS_CL_REST), and the
+    // number of calls before that cluster
+    let mut todo: std::collections::VecDeque<(Vec<Allele>, Option<usize>)> = clusters.into_iter().map(|c| (c, None)).collect();
+    while let Some((mut cl0, rest)) = todo.pop_front() {
+        let first = rest.unwrap_or(calls.len());
+        if rest.is_some() {
+            // next to an indel of the cluster they are mostly the same change seen by reads aligned
+            // without it (HG003, HG006, HG007: 46 of 48 false ones there, 33 of 47 real ones not)
+            cl0.retain(|a| !calls[first..].iter().any(|c: &Call| (c.allele.r#ref.len() != c.allele.alt.len() || c.alt2.as_ref().is_some_and(|b| b.len() != c.allele.r#ref.len())) && c.allele.pos.abs_diff(a.pos) <= 60));
+            if cl0.is_empty() {
+                continue;
+            }
+        }
         let _g = prof::ClusterGuard::new(&n_calls);
         // alignment candidates: the best supported 5 of a cluster form all combinations
         let trigger = cl0.iter().any(|a| a.r#ref == a.alt);
@@ -1578,7 +1592,16 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
         let cl_max = if cl.iter().all(|a| a.r#ref.len() == 1 && a.alt.len() == 1) { *CL_MAX } else { 5 };
         if cl.len() > cl_max {
             cl.sort_by_key(|a| std::cmp::Reverse(cands[a].0));
-            cl.truncate(cl_max);
+            let mut left = cl.split_off(cl_max);
+            // CALLWGS_CL_REST=1: the SNVs that do not fit are genotyped as a cluster of their own
+            // instead of being dropped without a record
+            if *CL_REST {
+                left.retain(|a| a.r#ref.len() == 1 && a.alt.len() == 1 && !cl.iter().any(|b| overlaps(a, b)));
+                if !left.is_empty() {
+                    left.sort();
+                    todo.push_front((left, Some(first)));
+                }
+            }
             cl.sort();
         }
         let n_sub = cl.len();
@@ -1591,7 +1614,7 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             let ce0 = cl0.iter().map(|a| a.pos + 1).max().unwrap();
             near(rs, cs0.saturating_sub(50), ce0 + 50).iter().filter(|r| r.start < ce0 + 50 && r.end + 50 > cs0).all(|r| r.cigar.iter().all(|c| c.0 == Op::Match))
         };
-        if p.assemble && !simple {
+        if p.assemble && !simple && rest.is_none() {
             let cs0 = cl0.iter().map(|a| a.pos).min().unwrap();
             let ce0 = cl0.iter().map(|a| a.pos + a.r#ref.len() as u64).max().unwrap();
             let ws0 = cs0.saturating_sub(p.flank as u64).max(off);

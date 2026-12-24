@@ -43,6 +43,7 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_SW_BAND` | 32 | band of the haplotype alignment; falls back to the full matrix at its edge (same result) |
 | `CALLWGS_GCIO_BAM` | 1 | `0`: read BAM with noodles instead of gc-io (same result, slower) |
 | `CALLWGS_CONFLICT_SEQ` | 3 | fragments an allele needs to stay a candidate when the assembly at the same place holds only another sequence |
+| `CALLWGS_CL_REST` | 1 | SNVs beyond the five best supported candidates of a cluster are judged as a cluster of their own, unless an indel is called within 60 bases; `0`: dropped without a record |
 | `CALLWGS_CLIP_TRIGGER` | 3 | reads soft-clipped within 10 bases of each other that open a cluster for the assembly, for long insertions |
 | `CALLWGS_DEDUP` | 1 | `0`: a variant found by two clusters is written twice |
 | `CALLWGS_PRIOR12_SUP` | 3 | reads each of two different alleles needs, so that the site gets the prior of a homozygous one |
