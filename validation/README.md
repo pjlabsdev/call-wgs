@@ -39,8 +39,11 @@ Vergleich immer mit GATK HaplotypeCaller 4.6 (außer HG003 und HG004 in Teilen g
 call-wgs call --bam HG003...chr20.bam --ref GRCh38_no_alt.fa --out q.vcf.gz --region chr20
 rtg vcfeval -b HG003_GRCh38_1_22_v4.2.1_benchmark.vcf.gz -c q.vcf.gz -t chr20.sdf \
     -e chr20.bed -o ev --output-mode=ga4gh       # chr20.bed: chr20 aus ..._noinconsistent.bed
-call-wgs-validate count --ga4gh ev/output.vcf.gz --tool call-wgs --sample HG003
+call-wgs-validate count --ga4gh ev/output.vcf.gz --bed chr20.bed --tool call-wgs --sample HG003
 ```
+
+Bis zum 24.12.2026 zählte `count` auch Aufrufe außerhalb der BED als falsch, bei beiden Programmen. Alle Tabellen mit
+`_v421` sind seither aus denselben vcfeval-Ausgaben neu gezählt; ältere Zahlen im CHANGELOG enthalten den Fehler.
 
 `results/depth_unsure_v421.tsv`: alle Aufrufe (`all`) und nur die ohne `UNSURE` (`sure`), bei voller Tiefe, mit 70 % und
 50 % der Reads (`samtools view --subsample 0.7 --subsample-seed 7`, `--subsample 0.5`) und auf chr14 bei 30x. HG003 und

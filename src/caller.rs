@@ -1437,6 +1437,38 @@ static PRIOR12: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cf
 
 static CONFLICT_SEQ: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CONFLICT_SEQ").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
+static SAME_SEQ: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SAME_SEQ").is_ok_and(|v| v == "1"));
+
+/// CALLWGS_SAME_SEQ=1: of haplotypes with the same sequence only the simplest one stays. Two SNVs in
+/// a repeat can give the same bases as a deletion and an insertion around it. With both sets of events
+/// among the haplotypes, each event looked needless (the other set explains the reads as well) and
+/// neither was called: HG004 chr20:56906434 A>G, in 29 of 32 reads.
+fn one_per_sequence(haps: &mut Vec<Vec<usize>>, seqs: &mut Vec<Vec<u8>>, cl: &[Allele]) {
+    // a mismatch 4, a gap 8 and 1 for each base of it
+    let cost = |h: &[usize]| -> usize {
+        h.iter()
+            .map(|&i| {
+                let (r, a) = (&cl[i].r#ref, &cl[i].alt);
+                if r.len() == a.len() { 4 * r.iter().zip(a).filter(|(x, y)| x != y).count() } else { 8 + r.len().abs_diff(a.len()) }
+            })
+            .sum()
+    };
+    let mut best: HashMap<&[u8], usize> = HashMap::new();
+    for (i, s) in seqs.iter().enumerate() {
+        let b = best.entry(s).or_insert(i);
+        if cost(&haps[i]) < cost(&haps[*b]) {
+            *b = i;
+        }
+    }
+    if best.len() == seqs.len() {
+        return;
+    }
+    let mut keep: Vec<usize> = best.into_values().collect();
+    keep.sort();
+    *haps = keep.iter().map(|&i| std::mem::take(&mut haps[i])).collect();
+    *seqs = keep.iter().map(|&i| std::mem::take(&mut seqs[i])).collect();
+}
+
 /// Records of two different alleles, each a set of events, over their common span: REF, first and
 /// second ALT, genotype. CALLWGS_SPLIT_PARTS=1 (`apart`): events apart from each other get a record
 /// each. One false long deletion among the candidates joined places 136 bases apart into one record
@@ -1837,7 +1869,10 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             }
             None => (ws, we),
         };
-        let seqs: Vec<Vec<u8>> = haps.iter().map(|h| haplotype(rf, off, ws, we, &h.iter().map(|&i| &cl[i]).collect::<Vec<_>>())).collect();
+        let mut seqs: Vec<Vec<u8>> = haps.iter().map(|h| haplotype(rf, off, ws, we, &h.iter().map(|&i| &cl[i]).collect::<Vec<_>>())).collect();
+        if *SAME_SEQ {
+            one_per_sequence(&mut haps, &mut seqs, &cl);
+        }
         let mut rds: Vec<&Read> = near(rs, cs, ce).iter().filter(|r| r.start < ce && r.end > cs).collect();
         // CALLWGS_MAX_DEPTH=N: a cluster under more than N reads (collapsed repeats, satellites) is
         // genotyped from N evenly spaced reads; the pair-HMM cost there grew with depth squared
@@ -2619,6 +2654,21 @@ pub fn bench_hmm() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_haplotype_per_sequence() {
+        // TCACAG to TCCAAG: two SNVs, or a deletion and an insertion
+        let a = |pos: u64, r: &str, alt: &str| Allele { pos, r#ref: r.into(), alt: alt.into() };
+        let cl = [a(1, "CA", "C"), a(4, "A", "AA"), a(2, "A", "C"), a(3, "C", "A")];
+        let rf = b"TCACAG";
+        let same = vec![vec![], vec![0, 1], vec![2, 3], vec![2]];
+        let seq = |h: &Vec<usize>| haplotype(rf, 0, 0, 6, &h.iter().map(|&i| &cl[i]).collect::<Vec<_>>());
+        let (mut haps, mut seqs) = (same.clone(), same.iter().map(seq).collect::<Vec<_>>());
+        assert_eq!(seqs[1], seqs[2]);
+        one_per_sequence(&mut haps, &mut seqs, &cl);
+        assert_eq!(haps, vec![vec![], vec![2, 3], vec![2]]);
+        assert_eq!(seqs, haps.iter().map(seq).collect::<Vec<_>>());
+    }
 
     #[test]
     fn events_apart_get_a_record_each() {

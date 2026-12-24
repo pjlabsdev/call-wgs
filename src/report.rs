@@ -25,14 +25,14 @@ impl Val {
     }
 }
 pub const VALIDATION: [Val; 4] = [
-    Val { sample: "HG006", snv: (2271, 3516), indel: (701, 769), unseen: true },
-    Val { sample: "HG007", snv: (1841, 2911), indel: (564, 667), unseen: true },
-    Val { sample: "HG003", snv: (369, 1117), indel: (135, 176), unseen: false },
-    Val { sample: "HG004", snv: (376, 1192), indel: (170, 239), unseen: false },
+    Val { sample: "HG006", snv: (2239, 3466), indel: (658, 728), unseen: true },
+    Val { sample: "HG007", snv: (1814, 2869), indel: (504, 613), unseen: true },
+    Val { sample: "HG003", snv: (355, 1109), indel: (79, 135), unseen: false },
+    Val { sample: "HG004", snv: (369, 1183), indel: (120, 199), unseen: false },
 ];
 
 /// HG006 and HG007 together, chr11, calls without UNSURE: false ones and all, SNV and indel
-pub const SURE: [(u64, u64); 2] = [(16, 312_716), (28, 37_074)];
+pub const SURE: [(u64, u64); 2] = [(15, 312_715), (21, 37_067)];
 
 /// lowest mean depth the validation covers well (samples of 30x and 35x were measured)
 const MIN_DEPTH: f64 = 25.0;
