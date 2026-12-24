@@ -232,6 +232,11 @@ impl ReadGroup {
     }
 }
 
+/// reads from this mapping quality on are used
+pub fn min_mapq(p: &Params) -> u8 {
+    MIN_MAPQ.unwrap_or(p.min_mapq)
+}
+
 fn usable(r: &Read, p: &Params) -> bool {
     // CALLWGS_SUPP=0: supplementary pieces of split reads are left out; the aligner splits a read at
     // an insertion or a breakpoint, so the piece starts at the event and argues for the reference

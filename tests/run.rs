@@ -112,7 +112,20 @@ fn finds_the_variants_and_writes_all_files() {
     std::io::Read::read_to_end(&mut noodles::bgzf::io::Reader::new(std::fs::File::open(d.join("a.vcf.gz")).unwrap()), &mut gz).unwrap();
     assert_eq!(records(&String::from_utf8(gz).unwrap()), rec);
 
+    // the ends of the contig have few reads; the list does not depend on chunks and threads
+    let bed = |n: &str| {
+        let mut t = String::new();
+        std::io::Read::read_to_string(&mut noodles::bgzf::io::Reader::new(std::fs::File::open(d.join(n)).unwrap()), &mut t).unwrap();
+        t
+    };
+    let low = bed("a.lowdepth.bed.gz");
+    assert_eq!(low, bed("b.lowdepth.bed.gz"));
+    let rows: Vec<Vec<usize>> = low.lines().map(|l| l.split('\t').skip(1).map(|x| x.parse().unwrap()).collect()).collect();
+    assert_eq!((rows[0][0], rows.last().unwrap()[1]), (0, LEN));
+    assert!(rows.iter().all(|r| r[0] < r[1] && r[2] < 10) && d.join("a.lowdepth.bed.gz.tbi").is_file());
+
     let j: Value = serde_json::from_str(&text(d.join("a.json"))).unwrap();
+    assert_eq!(j["low_depth"]["bases"], json!(rows.iter().map(|r| r[1] - r[0]).sum::<usize>()));
     assert_eq!((&j["schema"], &j["sample"]), (&json!("genome.call.v1"), &json!("SIM")));
     assert_eq!((&j["snv"]["n"], &j["indel"]["n"], &j["deletion"]["hom"]), (&json!(1), &json!(2), &json!(1)));
     let depth = j["depth"].as_f64().unwrap();

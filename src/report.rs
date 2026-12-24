@@ -55,6 +55,7 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("f-tstv", "Verhältnis Transitionen zu Transversionen (Ts/Tv): { $v }", "Ratio of transitions to transversions (Ts/Tv): { $v }"),
     ("f-hethom", "Verhältnis heterozygoter zu homozygoten SNVs: { $v }", "Ratio of heterozygous to homozygous SNVs: { $v }"),
     ("f-unsure", "Davon unsicher (Kennzeichen UNSURE): { $snv } SNVs und { $indel } andere. Variante oder Genotyp sind weniger als 99,5 % wahrscheinlich, oder einzelne Reads sprechen dagegen; vor jeder Verwendung prüfen.", "Of these unsure (flag UNSURE): { $snv } SNVs and { $indel } others. The variant or the genotype is less than 99.5 % probable, or some of the reads speak against it; check them before any use."),
+    ("f-low", "{ $pct } % der Basen ({ $n }) haben weniger als { $below } brauchbare Reads. Steht dort keine Variante, heißt das nicht, dass keine da ist. Die Stellen stehen in { $bed }.", "{ $pct } % of the bases ({ $n }) have fewer than { $below } usable reads. No variant there does not mean that there is none. The places are listed in { $bed }."),
     ("f-depth", "Mittlere Lesetiefe der Autosomen: { $v }x (ohne Duplikate, Mapping-Qualität ab 30)", "Mean read depth of the autosomes: { $v }x (without duplicates, mapping quality 30 or more)"),
     ("f-sex-XX", "Geschlechtschromosomen: XX (Tiefe X/Autosomen { $x }, Y/Autosomen { $y })", "Sex chromosomes: XX (depth X/autosomes { $x }, Y/autosomes { $y })"),
     ("f-sex-XY", "Geschlechtschromosomen: XY (Tiefe X/Autosomen { $x }, Y/Autosomen { $y })", "Sex chromosomes: XY (depth X/autosomes { $x }, Y/autosomes { $y })"),
@@ -211,6 +212,10 @@ pub fn build(prefix: &str) -> Result<Value, String> {
     }
     if let Some(d) = rep["depth"].as_f64() {
         findings.push(json!({"id": "depth", "text": tx("f-depth", json!({"v": d})), "certainty": {"level": "certain"}, "source": src("depth")}));
+    }
+    let low = &rep["low_depth"];
+    if u(&low["bases"]) > 0 {
+        findings.push(json!({"id": "low_depth", "text": tx("f-low", json!({"pct": low["percent"], "n": num(&low["bases"]), "below": low["below"], "bed": low["bed"]})), "certainty": {"level": "certain"}, "source": src("low_depth")}));
     }
     for (id, key, path) in [("ts_tv", "f-tstv", "ts_tv"), ("het_hom", "f-hethom", "het_hom")] {
         if rep[path].is_number() {
