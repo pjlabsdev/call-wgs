@@ -1,22 +1,43 @@
 # call-wgs
 
-Varianten aus WGS: SNVs, kleine Indels, Strukturvarianten und Kopienzahl in einem Lauf.
+SNVs and small indels from whole-genome short reads (BAM or CRAM), in one Rust program without any
+external tool at run time. It is built to replace GATK HaplotypeCaller and bcftools call; structural
+variants (Delly, Manta) and copy numbers (CNVkit) are in work and not part of this version.
+Research use only.
 
-Teil von PJ Labs: Jedes externe Werkzeug der Genom-Auswertung wird durch ein eigenes Tool ersetzt, komplett in Rust, schneller und genauer als das Original, gemessen an einer vom Original unabhängigen Wahrheit.
+## Accuracy
 
-**Ersetzt:** bcftools call, GATK HaplotypeCaller, DeepVariant, Delly, Manta, CNVkit
+Errors (missed plus false variants) on chr20 at 35x against GIAB v4.2.1, counted with RTG vcfeval:
 
-## Stand
+| Sample | SNV call-wgs | SNV GATK HC | Indel call-wgs | Indel GATK HC |
+|---|---|---|---|---|
+| HG003 | 426 | 1117 | 139 | 176 |
+| HG004 | 448 | 1192 | 179 | 239 |
 
-In Entwicklung. Die Verfahren entstehen zuerst in Genome 4 und werden hierher ausgegliedert, sobald sie gegen ihr Original gemessen sind.
+GATK HaplotypeCaller 4.6 ran with its defaults, without VQSR or other filters. Settings of call-wgs
+were chosen on these two samples and the learned models were trained on HG002, so none of the three
+is unseen. Files and commands: [validation](validation/README.md).
 
-## Plan
+A 30x genome takes about 20 minutes and 3 GB of memory on a MacBook with 10 cores (HG002).
 
-- SNVs und kleine Indels gegen GIAB v4.2.1 (HG001 bis HG007), Messlatte GATK HaplotypeCaller und DeepVariant
-- Strukturvarianten gegen GIAB HG002 SV v0.6 und T2T-Q100, Messlatte Delly und Manta
-- Kopienzahl gegen CNVkit, mit derselben Abdeckung aus qc-wgs
-- Ziel: genauer als GATK auf GIAB bei weniger Rechenzeit, lokal auf einem Gerät
+## Use
 
-## Lizenz
+```bash
+cargo build --release
+call-wgs faidx GRCh38.fa                 # once per reference
+call-wgs call --bam sample.bam --ref GRCh38.fa --out out/sample.vcf.gz
+open out/sample.html                     # Linux: xdg-open
+```
 
-MIT. Research use only.
+Written: the VCF with Tabix index, the key numbers as JSON, a result page in German and English, the
+report part for Genome and a run log. Manual: [docs/manual](docs/manual/README.md).
+
+## Limits
+
+- All chromosomes are called as diploid, also X, Y and M.
+- Measured on GRCh38, 30x and 35x Illumina reads of 150 bases, in the GIAB benchmark regions.
+- Variants above about 50 bases are found only in part.
+
+## License
+
+MIT. What changed: [CHANGELOG.md](CHANGELOG.md).

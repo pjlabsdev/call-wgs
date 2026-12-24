@@ -1,5 +1,8 @@
 //! call-wgs-validate: measurement and model training for call-wgs.
 //!
+//!   call-wgs-validate count --ga4gh output.vcf.gz --tool NAME --sample NAME
+//!       true positives, false negatives and false positives by type from the ga4gh output of rtg
+//!       vcfeval, as TSV lines: tool, sample, type, TP, FN, FP, recall, precision, F1
 //!   call-wgs-validate label --calls FEAT.vcf --tp-squash TP.vcf.gz --fp-squash FP.vcf.gz --tp-gt TP.vcf.gz --out TABLE.tsv
 //!       one row per written record of a CALLWGS_FEATURES=1 run: position, alleles, called GT,
 //!       label "allele real" (in the vcfeval --squash-ploidy true positives), label "GT right"
@@ -19,7 +22,7 @@ fn arg(args: &[String], k: &str) -> Option<String> {
 }
 
 fn need(args: &[String], k: &str) -> io::Result<String> {
-    arg(args, k).ok_or_else(|| io::Error::other(format!("{k} fehlt")))
+    arg(args, k).ok_or_else(|| io::Error::other(format!("{k} missing")))
 }
 
 /// VCF records (text or BGZF) as split lines
@@ -38,6 +41,49 @@ fn records(path: &str) -> io::Result<Vec<Vec<String>>> {
 
 fn keys(path: &str) -> io::Result<HashSet<(String, String, String, String)>> {
     Ok(records(path)?.into_iter().map(|f| (f[0].clone(), f[1].clone(), f[3].clone(), f[4].clone())).collect())
+}
+
+#[derive(Default, Clone, Copy)]
+struct Count {
+    tp: u64,
+    fn_: u64,
+    qtp: u64,
+    fp: u64,
+}
+
+/// [SNV, INDEL] of a ga4gh VCF: column 10 is the truth, 11 the calls; recall counts truth records,
+/// precision call records. A record is an SNV when every allele of its genotype has one base.
+fn count_ga4gh(recs: &[Vec<String>]) -> [Count; 2] {
+    let mut c = [Count::default(); 2];
+    for f in recs {
+        let key: Vec<&str> = f[8].split(':').collect();
+        for (col, truth) in [(9, true), (10, false)] {
+            let v: Vec<&str> = f[col].split(':').collect();
+            let get = |k: &str| key.iter().position(|x| *x == k).and_then(|i| v.get(i)).copied().unwrap_or(".");
+            let al: Vec<&str> = std::iter::once(f[3].as_str()).chain(f[4].split(',')).collect();
+            let mut used = get("GT").split(['/', '|']).filter_map(|x| x.parse::<usize>().ok()).filter(|g| *g > 0).filter_map(|g| al.get(g)).peekable();
+            let snv = used.peek().is_some() && f[3].len() == 1 && used.all(|a| a.len() == 1);
+            let k = &mut c[!snv as usize];
+            match (get("BD"), truth) {
+                ("TP", true) => k.tp += 1,
+                ("FN", true) => k.fn_ += 1,
+                ("TP", false) => k.qtp += 1,
+                ("FP", false) => k.fp += 1,
+                _ => {}
+            }
+        }
+    }
+    c
+}
+
+fn count(args: &[String]) -> io::Result<()> {
+    let (tool, sample) = (need(args, "--tool")?, need(args, "--sample")?);
+    for (t, k) in ["SNV", "INDEL"].iter().zip(count_ga4gh(&records(&need(args, "--ga4gh")?)?)) {
+        let r = k.tp as f64 / (k.tp + k.fn_).max(1) as f64;
+        let p = k.qtp as f64 / (k.qtp + k.fp).max(1) as f64;
+        println!("{tool}\t{sample}\t{t}\t{}\t{}\t{}\t{r:.4}\t{p:.4}\t{:.4}", k.tp, k.fn_, k.fp, 2.0 * r * p / (r + p).max(1e-9));
+    }
+    Ok(())
 }
 
 fn label(args: &[String]) -> io::Result<()> {
@@ -150,16 +196,30 @@ fn score(args: &[String]) -> io::Result<()> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let res = match args.get(1).map(String::as_str) {
+        Some("count") => count(&args),
         Some("label") => label(&args),
         Some("train") => train(&args),
         Some("score") => score(&args),
         _ => {
-            eprintln!("call-wgs-validate label|train|score (siehe Quelltext-Kopf)");
+            eprintln!("call-wgs-validate count|label|train|score (docs/manual/validate.md)");
             std::process::exit(2);
         }
     };
     if let Err(e) = res {
         eprintln!("call-wgs-validate: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_by_type_and_side() {
+        let r = |rf: &str, alt: &str, t: &str, q: &str| format!("chr1\t1\t.\t{rf}\t{alt}\t.\t.\t.\tGT:BD\t{t}\t{q}").split('\t').map(str::to_string).collect::<Vec<_>>();
+        let c = count_ga4gh(&[r("A", "G", "0/1:TP", "0/1:TP"), r("A", "C", ".:.", "0/1:FP"), r("AT", "A", "1/1:FN", ".:."), r("A", "C,AT", ".:.", "1/2:FP")]);
+        assert_eq!((c[0].tp, c[0].fn_, c[0].qtp, c[0].fp), (1, 0, 1, 1));
+        assert_eq!((c[1].tp, c[1].fn_, c[1].qtp, c[1].fp), (0, 1, 0, 1));
     }
 }

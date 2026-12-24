@@ -74,9 +74,9 @@ fn convert(r: &RecordBuf, tid_of: &dyn Fn(Option<usize>) -> i32) -> Option<Read>
 }
 
 /// Contig names and lengths from the header of an alignment file.
-pub fn contigs(path: &str, reference: Option<&str>) -> io::Result<Vec<(String, u64)>> {
+pub fn contigs(path: &str) -> io::Result<Vec<(String, u64)>> {
     let mut out = vec![];
-    with_reader(path, reference, &mut |hdr, _| {
+    with_reader(path, None, &mut |hdr, _| {
         out = hdr.reference_sequences().iter().map(|(n, m)| (n.to_string(), m.length().get() as u64)).collect();
         Ok(false)
     })?;
@@ -84,9 +84,9 @@ pub fn contigs(path: &str, reference: Option<&str>) -> io::Result<Vec<(String, u
 }
 
 /// Raw header text (for @RG and @PG).
-pub fn header_text(path: &str, reference: Option<&str>) -> io::Result<String> {
+pub fn header_text(path: &str) -> io::Result<String> {
     let mut text = String::new();
-    with_reader(path, reference, &mut |hdr, _| {
+    with_reader(path, None, &mut |hdr, _| {
         let mut w = noodles::sam::io::Writer::new(Vec::new());
         w.write_header(hdr)?;
         text = String::from_utf8_lossy(&w.into_inner()).into_owned();
@@ -100,14 +100,35 @@ pub enum Rd {
     Cram(noodles::cram::io::Reader<std::fs::File>, noodles::cram::crai::Index),
 }
 
+/// is there an index next to the file, under any of the usual names?
+pub fn has_index(path: &str) -> bool {
+    let cut = path.rsplit_once('.').map(|x| x.0).unwrap_or(path);
+    [format!("{path}.bai"), format!("{cut}.bai"), format!("{path}.csi"), format!("{path}.crai")].iter().any(|p| std::path::Path::new(p).is_file())
+}
+
+/// Reference sequences for CRAM, shared by all worker threads: one copy of each contig in work.
+/// One repository per thread held every contig once per thread.
+static REPO: std::sync::OnceLock<noodles::fasta::Repository> = std::sync::OnceLock::new();
+
+/// drop the reference sequences of finished contigs (they are read again if needed)
+pub fn forget_references() {
+    if let Some(r) = REPO.get() {
+        r.clear();
+    }
+}
+
 fn open(path: &str, reference: Option<&str>) -> io::Result<(Rd, noodles::sam::Header)> {
     if path.to_ascii_lowercase().ends_with(".cram") {
         use noodles::{cram, fasta};
-        let repo = match reference {
-            Some(src) => fasta::Repository::new(fasta::repository::adapters::IndexedReader::new(
-                fasta::io::indexed_reader::Builder::default().build_from_path(src).map_err(err)?,
-            )),
-            None => fasta::Repository::default(),
+        let repo = match (reference, REPO.get()) {
+            (Some(_), Some(r)) => r.clone(),
+            (Some(src), None) => {
+                let r = fasta::Repository::new(fasta::repository::adapters::IndexedReader::new(
+                    fasta::io::indexed_reader::Builder::default().build_from_path(src).map_err(err)?,
+                ));
+                REPO.get_or_init(|| r).clone()
+            }
+            (None, _) => fasta::Repository::default(),
         };
         let mut rd = cram::io::reader::Builder::default().set_reference_sequence_repository(repo).build_from_path(path)?;
         let header = rd.read_header()?;
@@ -141,7 +162,7 @@ pub struct Reader {
     gc: Option<gc_io::bam::IndexedReader<std::io::BufReader<std::fs::File>>>,
 }
 
-static GCIO_BAM: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var("CALLWGS_GCIO_BAM").is_ok_and(|v| v == "1"));
+static GCIO_BAM: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_GCIO_BAM").is_ok_and(|v| v == "1"));
 
 fn convert_gc(b: &gc_io::bam::Record) -> Read {
     let cigar: Vec<(Op, u32)> = b
