@@ -197,6 +197,7 @@ pub struct Reader {
     gc: Option<gc_io::bam::IndexedReader<std::io::BufReader<std::fs::File>>>,
     path: String,
     reference: Option<String>,
+    size: Option<u64>,
 }
 
 /// CALLWGS_READ_RETRY=N: after a read error, open the file again and go on at the same record, up to
@@ -208,17 +209,19 @@ const WAITS: [u64; 5] = [1, 2, 5, 10, 30];
 
 /// Call `op(again, n)` until it works. `again`: open the file anew first; `n` counts the records
 /// already handed on, which `op` must skip. An error of the system (disk) is tried `tries` times with
-/// longer and longer waits, a damaged content only once more: it is the same at the next read.
-fn persist(place: &str, tries: usize, wait: &dyn Fn(u64), op: &mut dyn FnMut(bool, &mut u64) -> io::Result<()>) -> io::Result<u64> {
+/// longer and longer waits. So is any other error while the file is `gone` (missing, or of another
+/// size than at the start): a disk that drops out may show the end of the file instead of an error.
+/// Damaged content is read twice more, after 5 and 10 s.
+fn persist(place: &str, tries: usize, gone: &dyn Fn() -> bool, wait: &dyn Fn(u64), op: &mut dyn FnMut(bool, &mut u64) -> io::Result<()>) -> io::Result<u64> {
     let mut n = 0;
     let mut k = 0;
     loop {
         let Err(e) = op(k > 0, &mut n) else { return Ok(n) };
-        let disk = e.raw_os_error().is_some();
-        if k >= if disk { tries } else { tries.min(1) } {
+        let disk = e.raw_os_error().is_some() || gone();
+        if k >= if disk { tries } else { tries.min(2) } {
             return Err(e);
         }
-        let s = if disk { WAITS[k.min(WAITS.len() - 1)] } else { 0 };
+        let s = if disk { WAITS[k.min(WAITS.len() - 1)] } else { [5, 10][k.min(1)] };
         k += 1;
         crate::runlog::decision("read", place, "file opened again after a read error, going on at the same record", &e.to_string(), serde_json::json!({"try": k, "wait_s": s, "records": n}));
         wait(s);
@@ -263,18 +266,24 @@ fn convert_gc(b: &gc_io::bam::Record) -> Read {
     }
 }
 
+fn size_of(path: &str) -> Option<u64> {
+    std::fs::metadata(path).ok().map(|m| m.len())
+}
+
 impl Reader {
     pub fn open(path: &str, reference: Option<&str>) -> io::Result<Reader> {
         let (rd, header) = open(path, reference)?;
         let gc = if *GCIO_BAM && !path.to_ascii_lowercase().ends_with(".cram") { Some(gc_io::bam::IndexedReader::open(path)?) } else { None };
-        Ok(Reader { rd, header, gc, path: path.to_string(), reference: reference.map(str::to_string) })
+        Ok(Reader { rd, header, gc, path: path.to_string(), reference: reference.map(str::to_string), size: size_of(path) })
     }
 
     /// Hand every record overlapping `chrom:start-end` (0-based, half-open) to `f`.
     pub fn fetch(&mut self, chrom: &str, start: u64, end: u64, f: &mut dyn FnMut(Read)) -> io::Result<u64> {
-        persist(&format!("{chrom}:{}-{end}", start + 1), *READ_RETRY, &|s| std::thread::sleep(std::time::Duration::from_secs(s)), &mut |again, done| {
+        let (path, size) = (self.path.clone(), self.size);
+        persist(&format!("{chrom}:{}-{end}", start + 1), *READ_RETRY, &|| size_of(&path) != size, &|s| std::thread::sleep(std::time::Duration::from_secs(s)), &mut |again, done| {
             if again {
-                *self = Reader::open(&self.path, self.reference.as_deref())?;
+                // the size stays that of the first time
+                *self = Reader { size, ..Reader::open(&path, self.reference.as_deref())? };
             }
             let mut skip = *done;
             self.fetch_once(chrom, start, end, &mut |r| {
@@ -434,10 +443,10 @@ mod tests {
     #[test]
     fn read_errors_go_on_at_the_same_record() {
         let disk = || Err(io::Error::from_raw_os_error(5));
-        let run = |tries: usize, fails: &[u64], damaged: bool| {
+        let run = |tries: usize, fails: &[u64], damaged: bool, gone: bool| {
             let (mut got, mut calls) = (vec![], 0);
             let waited = std::cell::RefCell::new(vec![]);
-            let r = persist("chr1:1-100", tries, &|s| waited.borrow_mut().push(s), &mut |again, done| {
+            let r = persist("chr1:1-100", tries, &|| gone, &|s| waited.borrow_mut().push(s), &mut |again, done| {
                 calls += 1;
                 assert_eq!(again, calls > 1);
                 let stop = fails.get(calls - 1).copied().unwrap_or(u64::MAX);
@@ -453,12 +462,15 @@ mod tests {
             (r.map_err(|e| e.to_string().starts_with("GCIO")), got, waited.into_inner())
         };
         let all: Vec<u64> = (0..10).collect();
-        assert_eq!(run(5, &[], false), (Ok(10), all.clone(), vec![]));
-        assert_eq!(run(5, &[4, 0, 7], false), (Ok(10), all.clone(), vec![1, 2, 5]));
-        assert_eq!(run(2, &[4, 0, 7], false), (Err(false), (0..7).collect(), vec![1, 2]));
-        assert_eq!(run(0, &[4], false), (Err(false), (0..4).collect(), vec![]));
-        // a damaged block is read once more, then reported
-        assert_eq!(run(5, &[4], true), (Ok(10), all, vec![0]));
-        assert_eq!(run(5, &[4, 4], true), (Err(true), (0..4).collect(), vec![0]));
+        assert_eq!(run(5, &[], false, false), (Ok(10), all.clone(), vec![]));
+        assert_eq!(run(5, &[4, 0, 7], false, false), (Ok(10), all.clone(), vec![1, 2, 5]));
+        assert_eq!(run(2, &[4, 0, 7], false, false), (Err(false), (0..7).collect(), vec![1, 2]));
+        assert_eq!(run(0, &[4], false, false), (Err(false), (0..4).collect(), vec![]));
+        // damaged content is read twice more, then reported
+        assert_eq!(run(5, &[4, 4], true, false), (Ok(10), all.clone(), vec![5, 10]));
+        assert_eq!(run(5, &[4, 4, 4], true, false), (Err(true), (0..4).collect(), vec![5, 10]));
+        assert_eq!(run(0, &[4], true, false), (Err(true), (0..4).collect(), vec![]));
+        // the same error while the file is missing or short: the disk is waited for
+        assert_eq!(run(5, &[4, 4, 4], true, true), (Ok(10), all, vec![1, 2, 5]));
     }
 }

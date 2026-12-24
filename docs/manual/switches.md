@@ -15,6 +15,7 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_CLUSTER_SPAN` | 300 | longest cluster in bases, from its first candidate |
 | `CALLWGS_PER_START` | 50 | most reads that begin at the same base |
 | `CALLWGS_SPLIT_12` | 1 | `0`: two alleles whose events sit at different positions stay one record instead of one record per event (as GATK writes them) |
+| `CALLWGS_SPLIT_PARTS` | 1 | `0`: events apart from each other stay in one long record when two alleles share one of them |
 | `CALLWGS_HP_STUTTER` | 1 | `0`: in homopolymers from 14 bases one read may argue without the limit of the measured slippage rate |
 | `CALLWGS_TRACT_JOIN` | 1 | `0`: an indel does not pull the candidates of its repeat into its cluster |
 | `CALLWGS_TRIM_DUP` | 1 | `0`: the window of an indel ends before a repeated copy of its sequence |
@@ -43,7 +44,7 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_KEEP12` | 1 | `0`: the capped choice of the genotype may fold two different alleles into one, also where the full evidence favours two |
 | `CALLWGS_SW_BAND` | 32 | band of the haplotype alignment; falls back to the full matrix at its edge (same result) |
 | `CALLWGS_GCIO_BAM` | 1 | `0`: read BAM with noodles instead of gc-io (same result, slower) |
-| `CALLWGS_READ_RETRY` | 5 | after a read error of the disk, open the file again and go on at the same record, up to this many times (waits of 1, 2, 5, 10 and 30 s; damaged content only once more). Every try is in the run log. `0`: stop at the first error |
+| `CALLWGS_READ_RETRY` | 5 | after a read error of the disk, open the file again and go on at the same record, up to this many times (waits of 1, 2, 5, 10 and 30 s, also when the file is missing or shorter than at the start; damaged content twice more, after 5 and 10 s). Every try is in the run log. `0`: stop at the first error |
 | `CALLWGS_CONFLICT_SEQ` | 3 | fragments an allele needs to stay a candidate when the assembly at the same place holds only another sequence |
 | `CALLWGS_CL_REST` | 20 | SNVs beyond the five best supported candidates of a cluster are judged as a cluster of their own, unless an indel is called within 60 bases or there are more than this many of them (satellites of the centromeres; those are dropped without a record); `0`: all dropped |
 | `CALLWGS_CLIP_TRIGGER` | 3 | reads soft-clipped within 10 bases of each other that open a cluster for the assembly, for long insertions |
