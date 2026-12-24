@@ -13,8 +13,8 @@ Alle Dateien liegen öffentlich unter
 |---|---|---|---|
 | Entwicklung | HG002 | `HG002.novaseq.pcr-free.35x.dedup.grch38_no_alt.chr20.bam` | GIAB v4.2.1 (`HG002_GRCh38_1_22_v4.2.1_benchmark.vcf.gz`, `..._noinconsistent.bed`), T2T-Q100 v1.1 (`GRCh38_HG2-T2TQ100-V1.1_smvar.vcf.gz`, `.benchmark.bed`) |
 | Prüfung | HG003, HG004 | `HG00{3,4}.novaseq.pcr-free.35x.dedup.grch38_no_alt.chr20.bam` | GIAB v4.2.1 |
-| Ungesehen, einmal gemessen (Stand 646ed86, 24.12.2026) | HG001, HG005 | chr20 aus `HG00{1,5}.novaseq.pcr-free.30x.dedup.grch38.bam` unter `https://storage.googleapis.com/brain-genomics-public/research/sequencing/grch38/bam/novaseq/wgs_pcr_free/30x/` | GIAB v4.2.1 (`https://giab.s3.amazonaws.com/release/`) |
-| Noch ungesehen | HG006, HG007 | gleicher Ort | GIAB v4.2.1 |
+| Lernen (vorher einmal ungesehen gemessen, Stand 646ed86) | HG001, HG005 | chr20 aus `HG00{1,5}.novaseq.pcr-free.30x.dedup.grch38.bam` unter `https://storage.googleapis.com/brain-genomics-public/research/sequencing/grch38/bam/novaseq/wgs_pcr_free/30x/` | GIAB v4.2.1 (`https://giab.s3.amazonaws.com/release/`) |
+| Ungesehen, einmal gemessen (24.12.2026) | HG006, HG007 | chr14, gleicher Ort | GIAB v4.2.1 |
 
 Referenz: `GCA_000001405.15_GRCh38_no_alt_analysis_set.fa` (gleicher Ort).
 
@@ -25,14 +25,32 @@ Referenz: `GCA_000001405.15_GRCh38_no_alt_analysis_set.fa` (gleicher Ort).
 
 ## Ergebnisse
 
-`results/chr20_v421.tsv`: HG001, HG003, HG004 und HG005, chr20, gegen GIAB v4.2.1, call-wgs mit seinen Vorgaben und
-GATK HaplotypeCaller 4.6 (HG001 und HG005 in vier Teilen zu 16 Mb gerechnet). Je Probe und Programm:
+`results/chr20_v421.tsv`: HG003 und HG004, chr20, an denen Einstellungen und Modelle ausgewählt wurden.
+`results/chr14_v421.tsv`: HG006 und HG007, chr14, nach dem Festlegen einmal gemessen. Weder diese Proben noch
+chr14 dienten zum Lernen oder Einstellen von SNV und Indel. Die beiden sind die Eltern von HG005, von dem nur chr20
+zum Lernen diente. `call-wgs-646ed86` ist der Stand davor (Modelle v2, Reads ab Mapping-Qualität 20).
+`results/chr20_v421_646ed86.tsv`: HG001 und HG005, chr20, einmal ungesehen mit dem Stand 646ed86 gemessen; seither Lerndaten.
+Vergleich immer mit GATK HaplotypeCaller 4.6 (außer HG003 und HG004 in Teilen gerechnet). Je Probe und Programm:
 
 ```bash
 call-wgs call --bam HG003...chr20.bam --ref GRCh38_no_alt.fa --out q.vcf.gz --region chr20
 rtg vcfeval -b HG003_GRCh38_1_22_v4.2.1_benchmark.vcf.gz -c q.vcf.gz -t chr20.sdf \
     -e chr20.bed -o ev --output-mode=ga4gh       # chr20.bed: chr20 aus ..._noinconsistent.bed
 call-wgs-validate count --ga4gh ev/output.vcf.gz --tool call-wgs --sample HG003
+```
+
+### Gelernte Modelle (SNV und Indel)
+
+`models/real_v3.txt` (Variante echt oder falsch) und `models/gt_v3.txt` (Genotyp richtig oder falsch) sind je das Mittel
+aus zwei Modellen: A aus HG002 chr17 bis chr22 (300 Bäume), B aus HG002 chr15 bis chr22 mit chr20 von HG001 und HG005
+(600 Bäume). Je Chromosom:
+
+```bash
+CALLWGS_FEATURES=1 CALLWGS_MIN_QUAL=5 CALLWGS_MODEL=0 CALLWGS_GT_MODEL=0 call-wgs call ... --out f.vcf
+rtg vcfeval ... --all-records --squash-ploidy -o sq ; rtg vcfeval ... --all-records -o gt
+call-wgs-validate label --calls f.vcf.gz --tp-squash sq/tp.vcf.gz --fp-squash sq/fp.vcf.gz --tp-gt gt/tp.vcf.gz --out t17.tsv
+call-wgs-validate train --table t17.tsv,t18.tsv,... --target real --out A_real.txt      # B: --trees 600
+call-wgs-validate merge --models A_real.txt,B_real.txt --out models/real_v3.txt
 ```
 
 ### Strukturvarianten

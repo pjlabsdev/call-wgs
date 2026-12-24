@@ -9,20 +9,26 @@ use serde_json::{Map, Value, json};
 pub const SCHEMA: &str = "genome.report.v1";
 pub const REPO: &str = "https://github.com/pjlabsdev/call-wgs";
 
-/// errors on chr20 against GIAB v4.2.1 (validation/results/chr20_v421.tsv, a test compares):
-/// sample, then false negatives + false positives of call-wgs and GATK HaplotypeCaller
+/// errors against GIAB v4.2.1 (validation/results, a test compares): sample, then false negatives +
+/// false positives of call-wgs and GATK HaplotypeCaller
 pub struct Val {
     pub sample: &'static str,
     pub snv: (u64, u64),
     pub indel: (u64, u64),
-    /// measured once with fixed settings
+    /// neither trained on nor used for settings, on a chromosome that was not either; chr14, the
+    /// others chr20
     pub unseen: bool,
 }
+impl Val {
+    fn source(&self) -> &'static str {
+        if self.unseen { "validation/results/chr14_v421.tsv" } else { "validation/results/chr20_v421.tsv" }
+    }
+}
 pub const VALIDATION: [Val; 4] = [
-    Val { sample: "HG001", snv: (563, 1068), indel: (154, 193), unseen: true },
-    Val { sample: "HG005", snv: (448, 1050), indel: (127, 149), unseen: true },
-    Val { sample: "HG003", snv: (426, 1117), indel: (139, 176), unseen: false },
-    Val { sample: "HG004", snv: (448, 1192), indel: (179, 239), unseen: false },
+    Val { sample: "HG006", snv: (1951, 2330), indel: (594, 613), unseen: true },
+    Val { sample: "HG007", snv: (1320, 1785), indel: (408, 449), unseen: true },
+    Val { sample: "HG003", snv: (385, 1117), indel: (135, 176), unseen: false },
+    Val { sample: "HG004", snv: (398, 1192), indel: (170, 239), unseen: false },
 ];
 
 /// lowest mean depth the validation covers well (samples of 30x and 35x were measured)
@@ -82,9 +88,9 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("q-sex-req", "XX oder XY nach der Tiefe eindeutig", "XX or XY clear from the depth"),
     ("m-count", "Ein menschliches Genom weicht an etwa 4 bis 5 Millionen Stellen von der Referenz ab; fast alle sind harmlos. Die Zahl selbst ist kein Befund.", "A human genome differs from the reference at about 4 to 5 million sites; nearly all are harmless. The number itself is no finding."),
     ("m-hethom", "Das Verhältnis heterozygot zu homozygot hängt von der Herkunft ab (etwa 1,3 bis 2,2). Ein deutlich niedrigerer Wert kann auf verwandte Eltern deuten, ein deutlich höherer auf Fremd-DNA in der Probe.", "The ratio of heterozygous to homozygous depends on ancestry (about 1.3 to 2.2). A clearly lower value can point to related parents, a clearly higher one to foreign DNA in the sample."),
-    ("method-text", "Kandidaten aus den Alignments, lokale De-Bruijn-Assemblierung der Haplotypen, Pair-HMM je Read und Haplotyp und diploide Genotypen nach dem Vorbild von GATK HaplotypeCaller. Zwei gelernte Modelle (Entscheidungsbäume, trainiert auf HG002) verwerfen Fehlrufe und prüfen den Genotyp.", "Candidates from the alignments, local de Bruijn assembly of the haplotypes, a pair-HMM for each read and haplotype and diploid genotypes, after the model of GATK HaplotypeCaller. Two learned models (decision trees trained on HG002) reject false calls and check the genotype."),
+    ("method-text", "Kandidaten aus den Alignments, lokale De-Bruijn-Assemblierung der Haplotypen, Pair-HMM je Read und Haplotyp und diploide Genotypen nach dem Vorbild von GATK HaplotypeCaller. Zwei gelernte Modelle (Entscheidungsbäume, trainiert auf HG002, HG001 und HG005) verwerfen Fehlrufe und prüfen den Genotyp.", "Candidates from the alignments, local de Bruijn assembly of the haplotypes, a pair-HMM for each read and haplotype and diploid genotypes, after the model of GATK HaplotypeCaller. Two learned models (decision trees trained on HG002, HG001 and HG005) reject false calls and check the genotype."),
     ("method-paper", "Programm und Messungen: { $link }", "Program and measurements: { $link }"),
-    ("val-unseen", "{ $sample }, chr20, 30x, gegen GIAB v4.2.1: SNV { $snv } Fehler (GATK HaplotypeCaller { $snv_gatk }), Indel { $indel } Fehler (GATK { $indel_gatk }); Fehler = übersehene plus falsche Varianten. Ungesehene Probe: einmal mit fertigen Einstellungen gemessen.", "{ $sample }, chr20, 30x, against GIAB v4.2.1: SNV { $snv } errors (GATK HaplotypeCaller { $snv_gatk }), indel { $indel } errors (GATK { $indel_gatk }); errors = missed plus false variants. Unseen sample: measured once with fixed settings."),
+    ("val-unseen", "{ $sample }, chr14, 30x, gegen GIAB v4.2.1: SNV { $snv } Fehler (GATK HaplotypeCaller { $snv_gatk }), Indel { $indel } Fehler (GATK { $indel_gatk }); Fehler = übersehene plus falsche Varianten. Ungesehen: Probe und Chromosom dienten weder zum Lernen noch zum Einstellen, einmal gemessen.", "{ $sample }, chr14, 30x, against GIAB v4.2.1: SNV { $snv } errors (GATK HaplotypeCaller { $snv_gatk }), indel { $indel } errors (GATK { $indel_gatk }); errors = missed plus false variants. Unseen: neither the sample nor the chromosome served for training or settings, measured once."),
     ("val", "{ $sample }, chr20, 35x, gegen GIAB v4.2.1: SNV { $snv } Fehler (GATK HaplotypeCaller { $snv_gatk }), Indel { $indel } Fehler (GATK { $indel_gatk }); Fehler = übersehene plus falsche Varianten. An dieser Probe wurden Einstellungen ausgewählt, sie ist nicht ungesehen.", "{ $sample }, chr20, 35x, against GIAB v4.2.1: SNV { $snv } errors (GATK HaplotypeCaller { $snv_gatk }), indel { $indel } errors (GATK { $indel_gatk }); errors = missed plus false variants. Settings were chosen on this sample, so it is not unseen."),
     ("limit-regions", "Die Prüfung gilt für die GIAB-Vergleichsregionen der Autosomen. In Zentromeren, segmentalen Duplikationen und langen Wiederholungen sind kurze Reads oft nicht eindeutig; dort sind die Rufe unsicherer.", "The validation holds for the GIAB benchmark regions of the autosomes. In centromeres, segmental duplications and long repeats short reads are often ambiguous; calls there are less certain."),
     ("limit-size", "Nur SNVs und kleine Indels (bis etwa 50 Basen, mit der Assemblierung einzelne längere). Große Deletionen, Duplikationen, Inversionen und Kopienzahlen stehen hier nicht.", "SNVs and small indels only (up to about 50 bases, a few longer ones from the assembly). Large deletions, duplications, inversions and copy numbers are not here."),
@@ -236,7 +242,7 @@ pub fn build(prefix: &str) -> Result<Value, String> {
     let all_ok = quality.iter().all(|q| q["ok"].as_bool() != Some(false));
     let validation: Vec<Value> = VALIDATION
         .iter()
-        .map(|v| json!({"id": v.sample, "text": tx(if v.unseen { "val-unseen" } else { "val" }, json!({"sample": v.sample, "snv": v.snv.0, "snv_gatk": v.snv.1, "indel": v.indel.0, "indel_gatk": v.indel.1})), "source": "validation/results/chr20_v421.tsv"}))
+        .map(|v| json!({"id": v.sample, "text": tx(if v.unseen { "val-unseen" } else { "val" }, json!({"sample": v.sample, "snv": v.snv.0, "snv_gatk": v.snv.1, "indel": v.indel.0, "indel_gatk": v.indel.1})), "source": v.source()}))
         .collect();
     let mut limits: Vec<Value> = ["limit-regions", "limit-size", "limit-sexchr"].iter().map(|x| json!({"text": k(x), "sample": false})).collect();
     if low {
@@ -379,19 +385,19 @@ mod tests {
         }
     }
 
-    /// the errors shown are those of validation/results/chr20_v421.tsv, also in the README
+    /// the errors shown are those of validation/results, also in the README
     #[test]
     fn validation_numbers() {
         let root = env!("CARGO_MANIFEST_DIR");
-        let t = std::fs::read_to_string(format!("{root}/validation/results/chr20_v421.tsv")).unwrap();
         let readme = std::fs::read_to_string(format!("{root}/README.md")).unwrap();
-        let get = |tool: &str, sample: &str, kind: &str| -> u64 {
+        let get = |t: &str, tool: &str, sample: &str, kind: &str| -> u64 {
             let l = t.lines().map(|l| l.split('\t').collect::<Vec<_>>()).find(|f| f[0] == tool && f[1] == sample && f[2] == kind).unwrap();
             l[4].parse::<u64>().unwrap() + l[5].parse::<u64>().unwrap()
         };
         for v in &VALIDATION {
-            assert_eq!(v.snv, (get("call-wgs", v.sample, "SNV"), get("gatk-hc", v.sample, "SNV")), "{}", v.sample);
-            assert_eq!(v.indel, (get("call-wgs", v.sample, "INDEL"), get("gatk-hc", v.sample, "INDEL")), "{}", v.sample);
+            let t = &std::fs::read_to_string(format!("{root}/{}", v.source())).unwrap();
+            assert_eq!(v.snv, (get(t, "call-wgs", v.sample, "SNV"), get(t, "gatk-hc", v.sample, "SNV")), "{}", v.sample);
+            assert_eq!(v.indel, (get(t, "call-wgs", v.sample, "INDEL"), get(t, "gatk-hc", v.sample, "INDEL")), "{}", v.sample);
             let want = format!("| {} | {} | {} | {} | {} |", v.sample, v.snv.0, v.snv.1, v.indel.0, v.indel.1);
             assert!(readme.contains(&want), "README lacks {want}");
         }
