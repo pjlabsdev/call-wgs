@@ -44,6 +44,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("CALLWGS_OTHER_LEN", "0.2"),
     ("CALLWGS_NEAR", "10"),
     ("CALLWGS_SURE", "0.995"),
+    ("CALLWGS_STRAND_ML", "2"),
     ("CALLWGS_LOW_DEPTH", "10"),
     ("CALLWGS_SV_MIN", "0.6"),
     ("CALLWGS_SV_WIDE", "1"),
