@@ -36,6 +36,8 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("CALLWGS_CLIP_NEAR", "5"),
     ("CALLWGS_DOWNSAMPLE", "200"),
     ("CALLWGS_DEPTH_MODEL", "1"),
+    ("CALLWGS_SV_SURE", "0.95"),
+    ("CALLWGS_CNV_SURE", "150"),
     ("CALLWGS_SURE", "0.995"),
     ("CALLWGS_SV_MIN", "0.6"),
     ("CALLWGS_SV_WIDE", "1"),

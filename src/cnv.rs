@@ -277,6 +277,15 @@ pub const FILTERS: [(&str, &str); 4] = [
 /// lower ends of the length classes
 pub const SIZES: [u64; 7] = [2_000, 5_000, 10_000, 20_000, 50_000, 100_000, 1_000_000];
 
+/// CALLWGS_CNV_SURE=150: every duplication that passes is marked UNSURE (HG002: two of three are not in
+/// the truth, and no measured value tells them apart), and a deletion below this quality. Deletions of
+/// 2,000 bases or more in HG002, real/false: 283/31 altogether, 217/10 from 150 up. 0: no marks
+static SURE: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CNV_SURE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+
+pub fn unsure(s: &Segment) -> bool {
+    *SURE > 0.0 && s.filter == "PASS" && (s.cn > s.normal || s.qual < *SURE)
+}
+
 fn kind(s: &Segment) -> &'static str {
     if s.cn < s.normal { "deletion" } else { "duplication" }
 }
@@ -288,7 +297,7 @@ pub fn summary(v: &[Segment], seen: &Seen, contigs: &[(String, u64)]) -> Value {
     let of = |k: &str| {
         let v: Vec<&&Segment> = pass.iter().filter(|s| kind(s) == k).collect();
         let sizes: Vec<usize> = (0..SIZES.len()).map(|i| v.iter().filter(|s| { let l = s.end - s.start; l >= SIZES[i] && SIZES.get(i + 1).is_none_or(|e| l < *e) }).count()).collect();
-        json!({"n": v.len(), "bases": v.iter().map(|s| s.end - s.start).sum::<u64>(), "sizes": sizes})
+        json!({"n": v.len(), "unsure": v.iter().filter(|s| unsure(s)).count(), "bases": v.iter().map(|s| s.end - s.start).sum::<u64>(), "sizes": sizes})
     };
     let mut by_len = pass.clone();
     by_len.sort_by_key(|s| std::cmp::Reverse(s.end - s.start));
@@ -320,6 +329,7 @@ pub fn write_vcf(f: &mut dyn io::Write, sample: &str, contigs: &[(String, u64)],
         "##INFO=<ID=SVLEN,Number=1,Type=Integer,Description=\"Length, negative for deletions\">",
         "##INFO=<ID=END,Number=1,Type=Integer,Description=\"Last base\">",
         "##INFO=<ID=IMPRECISE,Number=0,Type=Flag,Description=\"Ends from the read depth, on about 100 to 500 bases\">",
+        "##INFO=<ID=UNSURE,Number=0,Type=Flag,Description=\"Passed, but not certain: every duplication, and deletions of low quality\">",
         "##INFO=<ID=BINS,Number=1,Type=Integer,Description=\"Bins of 500 bases that count\">",
         "##INFO=<ID=GAPS,Number=1,Type=Float,Description=\"Fraction of bins left out (unknown bases or unclear mapping)\">",
         "##INFO=<ID=UNCLEAR,Number=1,Type=Float,Description=\"Fraction of reads with mapping quality below 20\">",
@@ -349,8 +359,8 @@ pub fn write_vcf(f: &mut dyn io::Write, sample: &str, contigs: &[(String, u64)],
         let kd = if del { "DEL" } else { "DUP" };
         writeln!(
             f,
-            "{}\t{pos}\t.\t{}\t<{kd}>\t{:.0}\t{}\tSVTYPE={kd};SVLEN={};END={};IMPRECISE;BINS={};GAPS={:.2};UNCLEAR={:.2}\tGT:CN:NC:CNF\t{gt}:{}:{}:{:.2}",
-            s.chrom, seq.1[pos as usize - 1] as char, s.qual.clamp(0.0, 9999.0), s.filter, if del { -len } else { len }, s.end, s.bins, s.gaps, s.unclear, s.cn, s.normal, s.copies
+            "{}\t{pos}\t.\t{}\t<{kd}>\t{:.0}\t{}\tSVTYPE={kd};SVLEN={};END={};IMPRECISE{};BINS={};GAPS={:.2};UNCLEAR={:.2}\tGT:CN:NC:CNF\t{gt}:{}:{}:{:.2}",
+            s.chrom, seq.1[pos as usize - 1] as char, s.qual.clamp(0.0, 9999.0), s.filter, if del { -len } else { len }, s.end, if unsure(s) { ";UNSURE" } else { "" }, s.bins, s.gaps, s.unclear, s.cn, s.normal, s.copies
         )?;
     }
     Ok(())

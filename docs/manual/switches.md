@@ -29,6 +29,8 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_MODEL` | 3 | learned model that rejects false calls; `2`: the one before, `0`: none |
 | `CALLWGS_GT_MODEL` | 3 | learned model that checks the genotype; `2`: the one before, `0`: none |
 | `CALLWGS_DEPTH_MODEL` | 1 | samples below a mean depth of 37 are judged by models that also learned from halved reads, below 27 by them alone; `0`: the same models for every depth |
+| `CALLWGS_SV_SURE` | 0.95 | `sv`: passed calls whose variant or genotype is less probable, and kinds no model learned, get the flag `UNSURE`; `0`: no flag |
+| `CALLWGS_CNV_SURE` | 150 | `cnv`: every duplication and deletions below this quality get the flag `UNSURE`; `0`: no flag |
 | `CALLWGS_SURE` | 0.995 | passed calls below this probability get the flag `UNSURE`; `0`: no flag and no probabilities |
 | `CALLWGS_KEEP12` | 1 | `0`: the capped choice of the genotype may fold two different alleles into one, also where the full evidence favours two |
 | `CALLWGS_SW_BAND` | 32 | band of the haplotype alignment; falls back to the full matrix at its edge (same result) |

@@ -13,6 +13,7 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("ruo", "Nur für Forschung (RUO). Kein Medizinprodukt. Diese Seite zeigt Bereiche mit abweichender Kopienzahl; was ein einzelner bedeutet, sagt erst die Annotation, und jede medizinische Entscheidung braucht ärztliche Beratung und ein zweites Verfahren.", "Research use only (RUO). Not a medical device. This page shows regions with a different copy number; what a single one means needs annotation, and every medical decision needs professional advice and a second method."),
     ("f-variants", "{ $del } Deletionen ({ $delb } Basen) und { $dup } Duplikationen ({ $dupb } Basen) ab 2 000 Basen ({ $filtered } weitere Abschnitte verworfen, mit Grund in der VCF)", "{ $del } deletions ({ $delb } bases) and { $dup } duplications ({ $dupb } bases) of 2,000 bases or more ({ $filtered } more segments rejected, with the reason in the VCF)"),
     ("f-dup", "Die Duplikationen sind unsicher: An der Vergleichsprobe HG002 waren zwei von drei gemeldeten nicht bestätigt", "The duplications are uncertain: in the reference sample HG002 two of three reported ones were not confirmed"),
+    ("f-unsure", "Unsichere Deletionen (Kennzeichen UNSURE in der VCF): { $n } von { $all }, meist kürzer als 5 000 Basen", "Unsure deletions (flag UNSURE in the VCF): { $n } of { $all }, most of them shorter than 5,000 bases"),
     ("f-absent", "Ohne Reads in dieser Datei, deshalb ohne Aussage: { $contigs }", "Without reads in this file, therefore without a statement: { $contigs }"),
     ("f-sex", "Kopien der Geschlechtschromosomen: X { $x }, Y { $y }", "Copies of the sex chromosomes: X { $x }, Y { $y }"),
     ("f-large", "Größter Bereich mit abweichender Kopienzahl: { $contig }, { $len } Basen, Kopienzahl { $copies }", "Largest region with a different copy number: { $contig }, { $len } bases, copy number { $copies }"),
@@ -66,6 +67,9 @@ pub fn fields(rep: &Value, file: &str) -> Vec<(&'static str, Value)> {
     let mut findings = vec![json!({"id": "variants", "text": tx("f-variants", json!({"del": num(&rep["deletion"]["n"]), "delb": num(&rep["deletion"]["bases"]), "dup": num(&rep["duplication"]["n"]), "dupb": num(&rep["duplication"]["bases"]), "filtered": num(&rep["filtered"])})), "certainty": {"level": "partial"}, "source": src("pass")})];
     if rep["duplication"]["n"].as_u64().unwrap_or(0) > 0 {
         findings.push(json!({"id": "dup", "text": k("f-dup"), "certainty": {"level": "partial"}, "source": src("duplication")}));
+    }
+    if let Some(n) = rep["deletion"]["unsure"].as_u64().filter(|n| *n > 0) {
+        findings.push(json!({"id": "unsure", "text": tx("f-unsure", json!({"n": thousands(n), "all": num(&rep["deletion"]["n"])})), "certainty": {"level": "partial"}, "source": src("deletion.unsure")}));
     }
     let absent: Vec<&str> = rep["contigs_without_reads"].as_array().unwrap_or(&empty).iter().filter_map(|x| x.as_str()).collect();
     if !absent.is_empty() {

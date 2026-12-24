@@ -12,6 +12,7 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("title", "Strukturvarianten ab 50 Basen", "Structural variants from 50 bases up"),
     ("ruo", "Nur für Forschung (RUO). Kein Medizinprodukt. Diese Seite zählt Strukturvarianten; was eine einzelne bedeutet, sagt erst die Annotation, und jede medizinische Entscheidung braucht ärztliche Beratung und einen Labortest.", "Research use only (RUO). Not a medical device. This page counts structural variants; what a single one means comes from the annotation, and any medical decision needs medical counselling and a laboratory test."),
     ("f-variants", "{ $del } Deletionen, { $ins } Insertionen, { $dup } Duplikationen und { $inv } Inversionen ({ $filtered } weitere verworfen, mit Grund in der VCF)", "{ $del } deletions, { $ins } insertions, { $dup } duplications and { $inv } inversions ({ $filtered } more rejected, with the reason in the VCF)"),
+    ("f-unsure", "Davon unsicher (Kennzeichen UNSURE): { $n } von { $all }. Bei ihnen ist die Variante oder der Genotyp weniger als 95 % wahrscheinlich, oder ihre Art wurde nie an einer Wahrheit geprüft.", "Of these unsure (flag UNSURE): { $n } of { $all }. The variant or its genotype is less than 95 % probable, or its kind was never checked against a truth."),
     ("f-depth", "Mittlere Lesetiefe: { $v }x (ohne Duplikate, Mapping-Qualität ab 30)", "Mean read depth: { $v }x (without duplicates, mapping quality 30 or more)"),
     ("f-missed", "Mit kurzen Reads bleibt der größere Teil der Strukturvarianten unsichtbar: Im Vergleich mit HG002 wurden { $found } von { $all } gefunden. Fehlt eine Variante hier, ist sie nicht ausgeschlossen.", "Short reads miss the larger part of the structural variants: in the comparison with HG002, { $found } of { $all } were found. A variant that is not listed here is not ruled out."),
     ("t-kinds", "Varianten nach Art", "Variants by kind"),
@@ -65,6 +66,10 @@ pub fn fields(rep: &Value, file: &str) -> Vec<(&'static str, Value)> {
         json!({"id": "variants", "text": tx("f-variants", json!({"del": num(&rep["deletion"]["n"]), "ins": num(&rep["insertion"]["n"]), "dup": num(&rep["duplication"]["n"]), "inv": num(&rep["inversion"]["n"]), "filtered": num(&rep["filtered"])})), "certainty": {"level": "partial"}, "source": src("pass")}),
         json!({"id": "missed", "text": tx("f-missed", json!({"found": thousands(own.1), "all": thousands(own.1 + own.3)})), "certainty": {"level": "partial"}, "source": src("pass")}),
     ];
+    let unsure: u64 = KINDS.iter().filter_map(|p| rep[p]["unsure"].as_u64()).sum();
+    if unsure > 0 {
+        findings.insert(1, json!({"id": "unsure", "text": tx("f-unsure", json!({"n": thousands(unsure), "all": num(&rep["pass"])})), "certainty": {"level": "partial"}, "source": src("deletion.unsure")}));
+    }
     let depth = rep["depth"].as_f64();
     if let Some(d) = depth {
         findings.push(json!({"id": "depth", "text": tx("f-depth", json!({"v": d})), "certainty": {"level": "certain"}, "source": src("depth")}));
@@ -124,7 +129,7 @@ mod tests {
     /// every key of a part has a message in both languages, and every argument is filled
     #[test]
     fn part_complete() {
-        let v = crate::sv::Sv { chrom: "chr1".into(), start: 1000, end: 1400, kind: crate::sv::Kind::Del, len: 400, ins: vec![], gt: (0, 1), gq: 50, qual: 60.0, alt: 12, refc: 14, feat: vec![], filter: "PASS", prob: 0.97 };
+        let v = crate::sv::Sv { chrom: "chr1".into(), start: 1000, end: 1400, kind: crate::sv::Kind::Del, len: 400, ins: vec![], gt: (0, 1), gq: 50, qual: 60.0, alt: 12, refc: 14, feat: vec![], filter: "PASS", gt_prob: Some(0.99), prob: 0.97 };
         let mut rep = crate::sv::counts(&[v], &[("chr1".into(), 0, 10_000)]);
         assert_eq!((rep["deletion"]["n"].as_u64(), rep["deletion"]["sizes"][2].as_u64(), rep["longest"][0]["start"].as_u64()), (Some(1), Some(1), Some(1001)));
         for (k, x) in [("schema", json!(crate::sv::SCHEMA)), ("version", json!("9")), ("sample", json!("S1")), ("reference", json!({"name": "r.fa", "build": "GRCh38"})), ("regions", json!("all chromosomes")), ("depth", json!(12.0)), ("library", json!({"median": 400.0, "sd": 90.0}))] {
