@@ -27,8 +27,8 @@ impl Val {
 pub const VALIDATION: [Val; 4] = [
     Val { sample: "HG006", snv: (2239, 3466), indel: (658, 728), unseen: true },
     Val { sample: "HG007", snv: (1814, 2869), indel: (504, 613), unseen: true },
-    Val { sample: "HG003", snv: (355, 1109), indel: (79, 135), unseen: false },
-    Val { sample: "HG004", snv: (369, 1183), indel: (120, 199), unseen: false },
+    Val { sample: "HG003", snv: (357, 1109), indel: (73, 135), unseen: false },
+    Val { sample: "HG004", snv: (367, 1183), indel: (103, 199), unseen: false },
 ];
 
 /// HG006 and HG007 together, chr11, calls without UNSURE: false ones and all, SNV and indel
