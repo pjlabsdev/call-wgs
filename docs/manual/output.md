@@ -4,7 +4,8 @@
 
 VCF 4.2, one sample, sorted, with Tabix index. FILTER is `PASS`, or the reasons a record was
 rejected: `ML` (learned model), `QD` (quality per read with the variant below 2), `FS` (strand
-bias). INFO: `FS`, `SOR`, and two probabilities of the learned models: `PV`, the variant is real, and `PG`, the
+bias), `Strand` (an indel that only reads of one strand show while many of the other do not; not genotyped: GT 0/1, GQ 0,
+QUAL 0). INFO: `FS`, `SOR`, and two probabilities of the learned models: `PV`, the variant is real, and `PG`, the
 genotype is right. A record with less than 0.995 in either carries the flag `UNSURE`, and so does one with
 `DOUBT`, where the reads themselves speak against the genotype: `SHARE` (fewer reads carry the SNV than fits a
 heterozygous genotype, as in a mutation of only some cells), `FEW` (homozygous, but too few reads to rule out a second

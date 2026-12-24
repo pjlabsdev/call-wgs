@@ -84,6 +84,7 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("w-ML", "vom gelernten Modell als Fehlruf eingestuft", "judged a false call by the learned model"),
     ("w-QD", "Qualität je Read mit der Variante zu niedrig", "quality per read with the variant too low"),
     ("w-FS", "Variante fast nur auf einem Strang", "variant almost only on one strand"),
+    ("w-Strand", "nur Reads einer Richtung zeigen die Variante, viele der anderen nicht", "only reads of one strand show the variant, many of the other do not"),
     ("w-other", "siehe Kopf der VCF", "see the header of the VCF"),
     ("q-depth", "Mittlere Tiefe der Autosomen", "Mean depth of the autosomes"),
     ("q-depth-req", "ab 25x; geprüft wurde mit 30x und 35x", "25x or more; validated at 30x and 35x"),
@@ -234,7 +235,7 @@ pub fn build(prefix: &str) -> Result<Value, String> {
         json!({"id": "kinds", "kind": "table", "title": k("t-kinds"), "columns": col(&["col-kind", "col-n", "col-het", "col-hom"]), "rows": kinds}),
         json!({"id": "contigs", "kind": "table", "title": k("t-contigs"), "columns": col(&["col-contig", "col-depth", "k-snv", "col-indel", "col-het", "col-hom"]), "rows": contigs}),
     ];
-    let filters: Vec<Value> = rep["filters"].as_object().into_iter().flatten().map(|(f, n)| json!([f, n, k(&if ["ML", "QD", "FS"].contains(&f.as_str()) { format!("w-{f}") } else { "w-other".into() })])).collect();
+    let filters: Vec<Value> = rep["filters"].as_object().into_iter().flatten().map(|(f, n)| json!([f, n, k(&if ["ML", "QD", "FS", "Strand"].contains(&f.as_str()) { format!("w-{f}") } else { "w-other".into() })])).collect();
     if !filters.is_empty() {
         results.push(json!({"id": "filters", "kind": "table", "title": k("t-filters"), "columns": col(&["col-filter", "col-n", "col-why"]), "rows": filters}));
     }
@@ -439,7 +440,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("callwgs-report-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("S1").to_string_lossy().into_owned();
-        for (sex, build, filter) in [("XY", "GRCh38", "ML"), ("XX", "unknown", "QD"), ("unclear", "GRCh37", "LowQual")] {
+        for (sex, build, filter) in [("XY", "GRCh38", "ML"), ("XX", "unknown", "QD"), ("unclear", "GRCh37", "LowQual"), ("XX", "GRCh38", "Strand")] {
             let mut rep = crate::stats::Stats::new(&[("chr1".into(), 0, 10)]).json();
             let o = rep.as_object_mut().unwrap();
             for (k, v) in [("schema", json!(crate::stats::SCHEMA)), ("version", json!("9")), ("sample", json!("S1")), ("reference", json!({"name": "r.fa", "build": build})), ("regions", json!("all chromosomes")), ("depth", json!(12.0)), ("ts_tv", json!(2.05)), ("filters", json!({filter: 3})), ("sex", json!({"call": sex, "x_ratio": 0.5, "y_ratio": 0.5}))] {
