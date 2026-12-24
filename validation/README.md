@@ -41,7 +41,7 @@ call-wgs-validate count --ga4gh ev/output.vcf.gz --tool call-wgs --sample HG003
 
 `results/depth_unsure_v421.tsv`: alle Aufrufe (`all`) und nur die ohne `UNSURE` (`sure`), bei voller Tiefe, mit 70 % und
 50 % der Reads (`samtools view --subsample 0.7 --subsample-seed 7`, `--subsample 0.5`) und auf chr14 bei 30x. HG003 und
-HG004 sind Prüfproben, chr14 von HG006 und HG007 war schon einmal gemessen: keine ungesehenen Zahlen.
+HG004 sind Prüfproben, an chr20 und chr14 wurden die Regeln für `DOUBT` gewählt, chr14 von HG006 und HG007 war schon einmal gemessen: keine ungesehenen Zahlen.
 Für `sure` werden die Zeilen mit `UNSURE` vor vcfeval entfernt; was dann fehlt, zählt als FN.
 
 ### Gelernte Modelle (SNV und Indel)

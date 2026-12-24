@@ -298,7 +298,7 @@ mod tests {
     use crate::caller::Allele;
 
     fn call(r: &str, a: &str, a2: Option<&str>, gt: (u8, u8), filter: &str) -> Call {
-        Call { chrom: "chr1".into(), allele: Allele { pos: 9, r#ref: r.into(), alt: a.into() }, alt2: a2.map(|x| x.into()), filter: filter.into(), fs: 0.0, sor: 0.0, qual: 50.0, gt, gq: 45, ad: (10, 10), dp: 20, conf: None, feat: vec![] }
+        Call { chrom: "chr1".into(), allele: Allele { pos: 9, r#ref: r.into(), alt: a.into() }, alt2: a2.map(|x| x.into()), filter: filter.into(), fs: 0.0, sor: 0.0, qual: 50.0, gt, gq: 45, ad: (10, 10), dp: 20, conf: None, doubt: "", feat: vec![] }
     }
 
     #[test]

@@ -628,6 +628,7 @@ mod sort_out_tests {
             fs: 0.0,
             sor: 0.0,
             conf: None,
+            doubt: "",
             qual: 50.0,
             gt: (0, 1),
             gq: 99,

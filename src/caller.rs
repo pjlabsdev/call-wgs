@@ -47,6 +47,8 @@ pub struct Call {
     pub dp: u32,
     /// probabilities of the learned models: variant real, written genotype right (INFO PV, PG)
     pub conf: Option<(f32, f32)>,
+    /// what the reads themselves say against the genotype (INFO DOUBT), empty if nothing
+    pub doubt: &'static str,
     /// features for a learned call model (CALLWGS_FEATURES=1), written as INFO FT
     pub feat: Vec<f32>,
 }
@@ -57,8 +59,76 @@ static SURE: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::cfg::
 
 impl Call {
     pub fn unsure(&self) -> bool {
-        self.conf.is_some_and(|(v, g)| v.min(g) < *SURE)
+        self.conf.is_some_and(|(v, g)| v.min(g) < *SURE || !self.doubt.is_empty())
     }
+}
+
+/// CALLWGS_SHARE_P=P: a heterozygous SNV whose reads carry it less often than half would do with
+/// probability P is unsure (DOUBT=SHARE). Of 16 SNVs of HG003 and HG004 (chr20) that both models held for
+/// certain and the truth does not have, 15 were in none of the relatives and most in about a
+/// quarter of the reads: mutations of the cell line, or of a part of the body's cells
+static SHARE_P: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SHARE_P").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+
+/// CALLWGS_FEW_P=P: a homozygous call is unsure (DOUBT=FEW) while a heterozygous site would show so few
+/// reads of the other allele with more than probability P; 0.0005 asks for 11 reads without exception.
+/// HG006 and HG007, chr14 at 30x: 20 of 25 false SNVs that the models held for certain were homozygous
+/// calls, 19 of them from 6 to 10 reads
+static FEW_P: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_FEW_P").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+
+/// CALLWGS_OTHER_LEN=X: an indel is unsure (DOUBT=LENGTH) when one other length, neither the
+/// reference nor a called one, is in at least X of the reads that span it (and in 3 or more): mostly
+/// a second allele that was missed in a repeat
+static OTHER_LEN: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_OTHER_LEN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
+
+/// probability of `a` or fewer of `n` reads when each allele gives half of them
+fn half_or_less(a: u32, n: u32) -> f64 {
+    if n > 1000 {
+        return if a as f64 >= n as f64 * 0.4 { 1.0 } else { 0.0 };
+    }
+    let mut term = 0.5f64.powi(n as i32);
+    let mut sum = term;
+    for i in 0..a.min(n) {
+        term *= (n - i) as f64 / (i + 1) as f64;
+        sum += term;
+    }
+    sum
+}
+
+/// reads that span an indel with the repeat it lies in, and the most frequent length change among
+/// them that the genotype does not explain
+fn other_length<'a>(rds: impl Iterator<Item = &'a Read>, rf: &[u8], off: u64, a: &Allele, alt2: Option<&Vec<u8>>, gt: (u8, u8)) -> (u32, u32) {
+    let size = |x: &[u8]| if x == b"*" { 0 } else { x.len() as i64 - a.r#ref.len() as i64 };
+    let mut known = vec![size(&a.alt)];
+    known.extend(alt2.map(|x| size(x)));
+    if gt == (0, 1) {
+        known.push(0);
+    }
+    let unit: &[u8] = if known[0] > 0 { &a.alt[1..] } else { &a.r#ref[1..] };
+    let unit = &unit[..unit.len().min(known[0].unsigned_abs() as usize)];
+    if unit.is_empty() {
+        return (0, 0);
+    }
+    let from = a.pos + 1;
+    let run = rf[(from - off) as usize..].iter().zip(unit.iter().cycle()).take(300).take_while(|(x, y)| x.eq_ignore_ascii_case(y)).count();
+    let to = from + run.max(a.r#ref.len()) as u64;
+    let mut seen: std::collections::BTreeMap<i64, u32> = Default::default();
+    for r in rds.filter(|r| r.mapq >= 20 && r.start + 6 <= from && r.end >= to + 6) {
+        let (mut x, mut net) = (r.start, 0i64);
+        for &(op, l) in &r.cigar {
+            let here = x + 3 >= from && x <= to + 3;
+            match op {
+                Op::Match => x += l as u64,
+                Op::Ins if here => net += l as i64,
+                Op::Del | Op::Skip => {
+                    net -= if here { l as i64 } else { 0 };
+                    x += l as u64;
+                }
+                _ => {}
+            }
+        }
+        *seen.entry(net).or_default() += 1;
+    }
+    (seen.values().sum(), seen.iter().filter(|(k, _)| !known.contains(k)).map(|(_, n)| *n).max().unwrap_or(0))
 }
 
 pub struct Params {
@@ -2161,6 +2231,18 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             for (allele, alts, gt) in records {
                 let gt = if flip { if gt == (0, 1) { (1, 1) } else if gt == (1, 1) { (0, 1) } else { gt } } else { gt };
                 n_calls.set(n_calls.get() + 1);
+                let doubt = if conf.is_none() {
+                    ""
+                } else if alts.is_none() && gt == (1, 1) && *FEW_P > 0.0 && half_or_less(adr, adr + ada) > *FEW_P {
+                    "FEW"
+                } else if alts.is_none() && allele.r#ref.len() == allele.alt.len() {
+                    if gt == (0, 1) && ada < adr && half_or_less(ada, adr + ada) < *SHARE_P { "SHARE" } else { "" }
+                } else if *OTHER_LEN > 0.0 {
+                    let (n, k) = other_length(rds.iter().copied(), rf, off, &allele, alts.as_ref(), gt);
+                    if k >= 3 && k as f64 >= *OTHER_LEN * n as f64 { "LENGTH" } else { "" }
+                } else {
+                    ""
+                };
                 calls.push(Call {
                     chrom: chrom.to_string(),
                     allele,
@@ -2174,13 +2256,32 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     fs,
                     sor: so,
                     conf,
+                    doubt,
                     feat: feat.clone(),
                 });
             }
         }
     }
     calls.sort_by_key(|a| a.allele.pos);
+    doubt_near(&mut calls);
     calls
+}
+
+/// CALLWGS_NEAR=N: the pieces of one replaced stretch are only right together, so a call within N
+/// bases of an unsure indel is unsure as well (DOUBT=NEAR)
+static NEAR: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_NEAR").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+
+fn doubt_near(calls: &mut [Call]) {
+    if *NEAR == 0 {
+        return;
+    }
+    let end = |c: &Call| c.allele.pos + c.allele.r#ref.len() as u64;
+    let bad: Vec<(u64, u64)> = calls.iter().filter(|c| c.filter == "PASS" && c.unsure() && (c.alt2.is_some() || c.allele.r#ref.len() != c.allele.alt.len())).map(|c| (c.allele.pos, end(c))).collect();
+    for c in calls.iter_mut().filter(|c| c.filter == "PASS" && c.conf.is_some() && !c.unsure()) {
+        if bad.iter().any(|b| b.0 < end(c) + *NEAR && c.allele.pos < b.1 + *NEAR) {
+            c.doubt = "NEAR";
+        }
+    }
 }
 
 pub fn write_vcf_header(f: &mut dyn std::io::Write, sample: &str, contigs: &[(String, u64)], command: &str) -> io::Result<()> {
@@ -2205,7 +2306,8 @@ pub fn write_vcf_header(f: &mut dyn std::io::Write, sample: &str, contigs: &[(St
     if *SURE > 0.0 && MODEL.is_some() && GT_MODEL.is_some() {
         writeln!(f, "##INFO=<ID=PV,Number=1,Type=Float,Description=\"Probability of the learned model that the variant is real\">")?;
         writeln!(f, "##INFO=<ID=PG,Number=1,Type=Float,Description=\"Probability of the learned model that the genotype is right, given a real variant\">")?;
-        writeln!(f, "##INFO=<ID=UNSURE,Number=0,Type=Flag,Description=\"PV or PG below {} (CALLWGS_SURE)\">", *SURE)?;
+        writeln!(f, "##INFO=<ID=UNSURE,Number=0,Type=Flag,Description=\"PV or PG below {} (CALLWGS_SURE), or DOUBT\">", *SURE)?;
+        writeln!(f, "##INFO=<ID=DOUBT,Number=1,Type=String,Description=\"SHARE: fewer reads carry the SNV than fits a heterozygous genotype; FEW: too few reads to rule out a second allele; LENGTH: many reads show another length than the genotype; NEAR: next to an unsure indel\">")?;
     }
     writeln!(f, "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">")?;
     writeln!(f, "##FORMAT=<ID=AD,Number=R,Type=Integer,Description=\"Reads supporting REF and ALT (pair-HMM likelihood ratio > 0.2 log10)\">")?;
@@ -2230,7 +2332,7 @@ pub fn write_vcf_records(f: &mut dyn std::io::Write, calls: &[Call]) -> io::Resu
             "{}\t{}\t.\t{}\t{}\t{:.2}\t{}\tFS={:.3};SOR={:.3}{}{}\tGT:AD:DP:GQ\t{}/{}:{}:{}:{}",
             c.chrom, c.allele.pos + 1, String::from_utf8_lossy(&c.allele.r#ref), alt, c.qual, c.filter, c.fs, c.sor,
             // rounded down, so that a probability below the limit never reads as the limit
-            c.conf.map_or(String::new(), |(v, g)| format!(";PV={:.4};PG={:.4}{}", (v * 1e4).floor() / 1e4, (g * 1e4).floor() / 1e4, if c.unsure() { ";UNSURE" } else { "" })),
+            c.conf.map_or(String::new(), |(v, g)| format!(";PV={:.4};PG={:.4}{}", (v * 1e4).floor() / 1e4, (g * 1e4).floor() / 1e4, if c.unsure() { ";UNSURE" } else { "" }.to_string() + &if c.doubt.is_empty() { String::new() } else { format!(";DOUBT={}", c.doubt) })),
             if c.feat.is_empty() { String::new() } else { format!(";FT={}", c.feat.iter().map(|x| format!("{x:.4}")).collect::<Vec<_>>().join(",")) },
             c.gt.0, c.gt.1, ad, c.dp, c.gq
         )?;
@@ -2240,6 +2342,22 @@ pub fn write_vcf_records(f: &mut dyn std::io::Write, calls: &[Call]) -> io::Resu
 
 #[cfg(test)]
 mod stutter_tests {
+    #[test]
+    fn reads_against_the_genotype() {
+        assert!(super::half_or_less(9, 45) < 0.001 && super::half_or_less(18, 40) > 0.2 && super::half_or_less(600, 1200) > 0.4);
+        // (CA)10 after the anchor at 9; reads of 60 bases with +2, +4 and no change
+        let rf = [b"GATTACAGTT".to_vec(), b"CA".repeat(10), b"GTTGCATTGACCTTGAGGTTACGGA".to_vec()].concat();
+        let read = |ins: u32| crate::reads::Read {
+            name: vec![], flags: 0, tid: 0, start: 0, end: rf.len() as u64, mapq: 60,
+            cigar: if ins == 0 { vec![(crate::reads::Op::Match, rf.len() as u32)] } else { vec![(crate::reads::Op::Match, 10), (crate::reads::Op::Ins, ins), (crate::reads::Op::Match, rf.len() as u32 - 10)] },
+            mate_tid: -1, mate_start: -1, tlen: 0, seq: vec![], qual: vec![],
+        };
+        let reads: Vec<_> = [2, 2, 2, 2, 4, 4, 4, 0].map(read).into();
+        let a = super::Allele { pos: 9, r#ref: b"T".to_vec(), alt: b"TCA".to_vec() };
+        assert_eq!(super::other_length(reads.iter(), &rf, 0, &a, None, (1, 1)), (8, 3));
+        assert_eq!(super::other_length(reads.iter(), &rf, 0, &a, Some(&b"TCACA".to_vec()), (1, 2)), (8, 1));
+    }
+
     #[test]
     fn weight_of_the_models_for_low_depth() {
         assert_eq!([15.0, 27.0, 32.0, 37.0, 60.0].map(super::low_weight), [1.0, 1.0, 0.5, 0.0, 0.0]);
