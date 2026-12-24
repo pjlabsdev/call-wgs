@@ -52,6 +52,9 @@ pub struct Seen {
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub ploidy: (u8, u8),
+    /// part of the bins with known bases that no read starts in, contigs without reads
+    pub empty: f64,
+    pub absent: Vec<String>,
     /// median copies of every million bases, per contig (NaN without a usable bin)
     pub profile: Vec<Vec<f64>>,
 }
@@ -250,19 +253,22 @@ pub struct Opts {
     pub repeat_qual: f64,
     /// pieces of a duplication are joined over a gap of this part of the shorter one
     pub join: f64,
+    /// from this length on a stretch without reads is missing data, not a deletion
+    pub empty: u64,
 }
 
 impl Opts {
     pub fn from_env() -> Opts {
         let num = |v: Result<String, std::env::VarError>, d: f64| v.ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-        Opts { switch: num(crate::cfg::var("CALLWGS_CNV_SWITCH"), 20.0), min_len: num(crate::cfg::var("CALLWGS_CNV_MIN_LEN"), 2000.0) as u64, unclear: num(crate::cfg::var("CALLWGS_CNV_UNCLEAR"), 0.05), repeat_qual: num(crate::cfg::var("CALLWGS_CNV_REPEAT_QUAL"), 600.0), join: num(crate::cfg::var("CALLWGS_CNV_JOIN"), 1.0) }
+        Opts { switch: num(crate::cfg::var("CALLWGS_CNV_SWITCH"), 20.0), min_len: num(crate::cfg::var("CALLWGS_CNV_MIN_LEN"), 2000.0) as u64, unclear: num(crate::cfg::var("CALLWGS_CNV_UNCLEAR"), 0.05), repeat_qual: num(crate::cfg::var("CALLWGS_CNV_REPEAT_QUAL"), 600.0), join: num(crate::cfg::var("CALLWGS_CNV_JOIN"), 1.0), empty: num(crate::cfg::var("CALLWGS_CNV_EMPTY"), 1_000_000.0) as u64 }
     }
 }
 
 pub const SCHEMA: &str = "genome.cnv.v1";
 
 /// filter, reason
-pub const FILTERS: [(&str, &str); 3] = [
+pub const FILTERS: [(&str, &str); 4] = [
+    ("NoReads", "long stretch without reads: not in the data"),
     ("Short", "shorter than the smallest length the read depth can show"),
     ("Repeats", "more than half of the segment has unknown bases or unclear reads, or too many of its reads map to several places"),
     ("LowQual", "the depth fits no whole copy number well, or hardly better than the normal one"),
@@ -290,6 +296,7 @@ pub fn summary(v: &[Segment], seen: &Seen, contigs: &[(String, u64)]) -> Value {
         "records": v.len(), "pass": pass.len(), "filtered": v.len() - pass.len(),
         "deletion": of("deletion"), "duplication": of("duplication"), "size_from": SIZES,
         "reads": seen.reads, "bin": WIN * PER_BIN as u64, "reads_per_bin": seen.per_bin, "noise": (seen.noise * 1000.0).round() / 1000.0,
+        "without_reads": (seen.empty * 1000.0).round() / 1000.0, "contigs_without_reads": seen.absent,
         "copies_x": seen.x.map(r2), "copies_y": seen.y.map(r2), "ploidy_x": seen.ploidy.0, "ploidy_y": seen.ploidy.1,
         "longest": by_len.iter().take(20).map(|s| json!({"contig": s.chrom, "start": s.start + 1, "end": s.end, "kind": kind(s), "length": s.end - s.start, "copies": s.cn, "normal": s.normal, "measured": r2(s.copies)})).collect::<Vec<_>>(),
         "contigs": contigs.iter().zip(&seen.profile).map(|(c, p)| {
@@ -368,7 +375,18 @@ pub fn segments(contigs: &[(String, u64)], counts: &[Counts], fa: &Fasta, o: &Op
         let mut v: Vec<f64> = b.iter().filter(|b| b.clear && !b.r.is_nan()).map(|b| b.r).collect();
         if v.len() < per_mb / 10 { f64::NAN } else { median(&mut v) * 2.0 }
     }).collect()).collect();
-    let seen = Seen { reads: counts.iter().map(|c| c.clear.iter().chain(&c.unclear).map(|x| *x as u64).sum::<u64>()).sum(), per_bin: m.per_bin, noise: m.noise, x, y, ploidy, profile };
+    // a file that holds only a part of the genome; Y is empty in many samples
+    let (mut empty, mut known, mut absent) = (0usize, 0usize, vec![]);
+    for (c, v) in all.iter().filter(|c| short(&c.0) != "Y") {
+        let v: Vec<&Bin> = v.iter().filter(|b| !b.r.is_nan()).collect();
+        let e = v.iter().filter(|b| b.n == 0.0).count();
+        if e == v.len() && e > 0 {
+            absent.push(c.clone());
+        }
+        (empty, known) = (empty + e, known + v.len());
+    }
+    let empty = empty as f64 / known.max(1) as f64;
+    let seen = Seen { reads: counts.iter().map(|c| c.clear.iter().chain(&c.unclear).map(|x| *x as u64).sum::<u64>()).sum(), per_bin: m.per_bin, noise: m.noise, x, y, ploidy, empty, absent, profile };
     let out: Vec<Vec<Segment>> = all
         .par_iter()
         .zip(counts)
@@ -491,7 +509,9 @@ fn segment(chrom: &str, c: &Counts, used: &[&Bin], r: &[f64], i: usize, j: usize
     let (un, n) = (start..end).fold((0u64, 0u64), |a, w| (a.0 + c.unclear[w] as u64, a.1 + (c.unclear[w] + c.clear[w]) as u64));
     let unclear = un as f64 / (n as f64).max((end - start) as f64 * m.per_bin / PER_BIN as f64);
     let len = (end - start) as u64 * WIN;
-    let filter = if len < o.min_len {
+    let filter = if len >= o.empty && n * 100_000 <= len {
+        "NoReads"
+    } else if len < o.min_len {
         "Short"
     } else if gaps > 0.5 || unclear > o.unclear && (cn < normal || qual < o.repeat_qual) {
         "Repeats"
@@ -538,7 +558,7 @@ mod tests {
             x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             (x >> 33) % n
         };
-        let contigs = vec![("chr1".to_string(), 3_000_000u64), ("chrX".to_string(), 1_000_000)];
+        let contigs = vec![("chr1".to_string(), 3_000_000u64), ("chrX".to_string(), 1_000_000), ("chr3".to_string(), 1_500_000)];
         let mut text = String::new();
         for (c, n) in &contigs {
             text.push_str(&format!(">{c}\n"));
@@ -555,6 +575,7 @@ mod tests {
                 let at = w as u64 * WIN;
                 let copies = match (i, at) {
                     (1, _) => 1,
+                    (2, _) => 0,
                     (_, 1_000_300..1_010_300) => 1,
                     (_, 2_000_000..2_020_000) => 3,
                     _ => 2,
@@ -564,8 +585,12 @@ mod tests {
                 if i == 0 && (2_500_000..2_510_000).contains(&at) { c.unclear[w] = n / 4 } else { c.clear[w] = n }
             }
         }
-        let (v, seen) = segments(&contigs, &counts, &Fasta::open(&fa).unwrap(), &Opts { switch: 20.0, min_len: 2000, unclear: 0.05, repeat_qual: 600.0, join: 1.0 }).unwrap();
+        let (v, seen) = segments(&contigs, &counts, &Fasta::open(&fa).unwrap(), &Opts { switch: 20.0, min_len: 2000, unclear: 0.05, repeat_qual: 600.0, join: 1.0, empty: 1_000_000 }).unwrap();
         assert_eq!(seen.ploidy, (1, 0));
+        // a chromosome without reads is missing data, not a deletion
+        assert!(v.iter().any(|s| s.chrom == "chr3" && s.filter == "NoReads"));
+        assert_eq!(seen.absent, ["chr3"]);
+        assert!((seen.empty - 0.27).abs() < 0.01, "{}", seen.empty);
         let got: Vec<_> = v.iter().filter(|s| s.filter == "PASS").map(|s| (s.chrom.as_str(), s.cn, s.normal)).collect();
         assert_eq!(got, [("chr1", 1, 2), ("chr1", 3, 2)], "{v:?}");
         for (s, (a, b)) in v.iter().filter(|s| s.filter == "PASS").zip([(1_000_300u64, 1_010_300u64), (2_000_000, 2_020_000)]) {
@@ -580,6 +605,7 @@ mod tests {
         std::fs::write(format!("{p}.json"), rep.to_string()).unwrap();
         crate::html::write(&p).unwrap();
         let part: Value = serde_json::from_str(&std::fs::read_to_string(format!("{p}.report.json")).unwrap()).unwrap();
+        assert_eq!(part["quality"]["ok"], false);
         for de in [true, false] {
             let t = crate::report::text(&part, de);
             assert!(["{ $", "[sec-", "[k-", "[col-", "[f-", "[q-", "[val"].iter().all(|x| !t.contains(x)), "{t}");

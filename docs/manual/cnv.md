@@ -24,7 +24,7 @@ are the measure of two copies, so a run on a single X or Y says nothing.
 
 ## The VCF
 
-`<DEL>` and `<DUP>`, with FILTER `PASS`, `Short` (below 2,000 bases), `Repeats` (more than half of the
+`<DEL>` and `<DUP>`, with FILTER `PASS`, `NoReads` (1,000,000 bases or more without reads: not in the data), `Short` (below 2,000 bases), `Repeats` (more than half of the
 bins left out, or more than 5 % of the reads map to several places; duplications of quality
 600 or more pass all the same) or `LowQual` (depth fits no whole number, or hardly better than the normal one).
 
@@ -45,6 +45,7 @@ Schema `genome.cnv.v1`. `tool` to `vcf` as in [output](output.md), and:
 | `size_from` | lower ends of the length classes |
 | `reads`, `bin`, `reads_per_bin`, `noise` | reads counted, bases per bin, reads per bin at two copies, spread of a bin relative to that |
 | `copies_x`, `copies_y`, `ploidy_x`, `ploidy_y` | copies of X and Y as measured and rounded (null without the chromosome) |
+| `without_reads`, `contigs_without_reads` | fraction of the bins with known bases that no read starts in (without Y), chromosomes without any read; above 0.05 the quality in the report is not met |
 | `longest` | the 20 longest that passed: `copies`, `normal`, `measured` |
 | `contigs` | per chromosome: `deletion`, `duplication`, `profile` (median copies of every million bases) |
 

@@ -11,6 +11,8 @@ paired ends. Options, exit codes and written files are those of [call](call.md);
 ## Method
 
 1. **Breakpoints:** places where reads are cut off (soft clips) or carry long gaps.
+   Reads whose two ends fit the reference at a distance that differs from their length show a
+   variant inside a single read, as in short tandem repeats.
 2. **Extension:** from every breakpoint the sequence is continued with the reads there and their
    mates, also mates that are mapped elsewhere, until it joins the reference again: near by, or at
    the places the pairs point to, on both strands. That gives the variant with its exact sequence.
@@ -18,12 +20,14 @@ paired ends. Options, exit codes and written files are those of [call](call.md);
    count, so reads of another copy of a repeat do not.
 4. **Learned models:** decision trees trained on HG002 (chr17 to chr20) tell real from false calls
    (FILTER LowQual) and check the genotype.
+   A stretch replaced by a sequence that does not resemble it, both of 50 bases or more, is written
+   as a deletion and an insertion at one place, as in the truth sets.
 5. **One call per event:** descriptions of the same event are joined to the best one.
 
 Inversions, duplications given as `<DUP>` and deletions above 50,000 bases hardly occur in the truth
 sets, so nothing is learned for them. They pass by fixed rules: both breakpoints of an inversion
-found (else `OneSide`), read depth that fits the kind (else `Depth`), at least 5 fragments and
-clear mapping (else `LowQual`).
+found (else `OneSide`), read depth that fits the kind (else `Depth`), at least 5 fragments, clear
+mapping and fragments that on the whole speak for the event (else `LowQual`).
 
 More than 12 calls within 50,000 bases on either side get the FILTER `Crowded`: in the satellites of
 the centromeres every few hundred bases differ from the reference.
@@ -55,8 +59,8 @@ Schema `genome.sv.v1`. `tool` to `vcf` as in [output](output.md), and:
 
 ## What it finds
 
-HG002 at 35x, chr15, 16, 21 and 22, against the T2T-Q100 truth v0.9 with truvari
-([numbers](../../validation/results/sv_hg002.tsv), [commands](../../validation/README.md)): 25 % of
-the truth, against 18 % with Manta, at a higher precision. Most of the truth is length changes in
+HG002 at 35x, chr12, 13 and 14, none of them used for training or settings, against the T2T-Q100 truth v0.9 with truvari
+([numbers](../../validation/results/sv_hg002.tsv), [commands](../../validation/README.md)): 31 % of
+the truth, against 22 % with Manta, at the same precision (83 and 84 %). Most of the truth is length changes in
 tandem repeats longer than a read, and insertions longer than a fragment; short reads show few of
 them. A variant that is missing here is not excluded.
