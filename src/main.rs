@@ -208,9 +208,7 @@ fn run_call(o: Opts) {
     let contigs = reads::contigs(&o.bam).unwrap_or_default();
     let depth = reads::sample_depth(&o.bam, &o.reference, &contigs).unwrap_or_else(|e| fail("CW-E014", &e.to_string()));
     let low = caller::set_depth(depth.auto);
-    let (cx, cy) = caller::set_copies(depth, build);
-    let copies = |c: Option<u8>| c.map_or("not determined".to_string(), |c| c.to_string());
-    runlog::decision("call", "copies of X and Y", &format!("{} and {}", copies(cx), copies(cy)), "depth of X and Y against the autosomes; where there is one copy, a call with two alleles is unsure", json!({"depth": depth.auto, "x": depth.x, "y": depth.y}));
+    copies(depth, build);
     runlog::decision("call", "models", if low == 0.0 { "full depth" } else if low == 1.0 { "low depth" } else { "both" }, "depth of the sample at 200 places decides which learned models judge the calls", json!({"depth": depth.auto, "share_low": low}));
     let step = runlog::begin("call");
     let st = write_vcf(&o, &fa, &regions, build, &sample, total).unwrap_or_else(|e| {
@@ -254,12 +252,20 @@ fn run_call(o: Opts) {
 }
 
 /// `call-wgs sv`: structural variants from 50 bases up
+/// the copies of X and Y, for `call` and `sv`
+fn copies(depth: reads::Depth, build: &'static str) {
+    let (x, y) = caller::set_copies(depth, build);
+    let text = |c: Option<u8>| c.map_or("not determined".to_string(), |c| c.to_string());
+    runlog::decision("input", "copies of X and Y", &format!("{} and {}", text(x), text(y)), "depth of X and Y against the autosomes; where there is one copy, a call with two alleles is unsure", json!({"depth": depth.auto, "x": depth.x, "y": depth.y}));
+}
+
 fn run_sv(o: Opts) {
     let Run { prefix, nt, fa, sample, mut regions, build, total } = prepare(&o);
     if o.regions.is_empty() {
         regions.retain(|r| !matches!(r.0.trim_start_matches("chr"), "M" | "MT"));
         runlog::decision("input", "chrM", "left out", "circular and thousands of copies per cell: not made for this method", json!({}));
     }
+    copies(reads::sample_depth(&o.bam, &o.reference, &reads::contigs(&o.bam).unwrap_or_default()).unwrap_or_else(|e| fail("CW-E014", &e.to_string())), build);
     let step = runlog::begin("sv");
     let (v, st) = sv::run(&sv::Opts { bam: &o.bam, reference: &o.reference, regions: &regions }, &fa).unwrap_or_else(|e| fail("CW-E014", &e.to_string()));
     if st.reads == 0 {

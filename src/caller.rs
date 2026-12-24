@@ -90,7 +90,8 @@ pub fn set_copies(d: crate::reads::Depth, build: &'static str) -> (Option<u8>, O
     (c.0, c.1)
 }
 
-fn copies_at(chrom: &str, pos: u64) -> u8 {
+/// copies of a place in this sample: 2 unless `set_copies` found otherwise
+pub fn copies_at(chrom: &str, pos: u64) -> u8 {
     let Some((x, y, build)) = COPIES.get().filter(|c| !c.2.is_empty()) else { return 2 };
     match chrom.strip_prefix("chr").unwrap_or(chrom) {
         "M" | "MT" => 1,

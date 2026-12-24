@@ -1160,7 +1160,7 @@ static SURE: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::cfg::
 
 impl Sv {
     pub fn unsure(&self) -> bool {
-        *SURE > 0.0 && self.filter == "PASS" && self.gt_prob.is_none_or(|g| self.prob.min(g) < *SURE)
+        *SURE > 0.0 && self.filter == "PASS" && (self.gt_prob.is_none_or(|g| self.prob.min(g) < *SURE) || match crate::caller::copies_at(&self.chrom, self.start) { 0 => true, 1 => self.gt != (1, 1), _ => false })
     }
 }
 
