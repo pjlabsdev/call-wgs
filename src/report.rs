@@ -15,21 +15,24 @@ pub struct Val {
     pub sample: &'static str,
     pub snv: (u64, u64),
     pub indel: (u64, u64),
-    /// neither trained on nor used for settings, on a chromosome that was not either; chr14, the
+    /// neither trained on nor used for settings before it was measured, once; chr11, the
     /// others chr20
     pub unseen: bool,
 }
 impl Val {
     fn source(&self) -> &'static str {
-        if self.unseen { "validation/results/chr14_v421.tsv" } else { "validation/results/chr20_v421.tsv" }
+        if self.unseen { "validation/results/chr11_v421.tsv" } else { "validation/results/chr20_v421.tsv" }
     }
 }
 pub const VALIDATION: [Val; 4] = [
-    Val { sample: "HG006", snv: (1951, 2330), indel: (594, 613), unseen: true },
-    Val { sample: "HG007", snv: (1320, 1785), indel: (408, 449), unseen: true },
+    Val { sample: "HG006", snv: (2271, 3516), indel: (701, 769), unseen: true },
+    Val { sample: "HG007", snv: (1841, 2911), indel: (564, 667), unseen: true },
     Val { sample: "HG003", snv: (385, 1117), indel: (135, 176), unseen: false },
     Val { sample: "HG004", snv: (398, 1192), indel: (170, 239), unseen: false },
 ];
+
+/// HG006 and HG007 together, chr11, calls without UNSURE: false ones and all, SNV and indel
+pub const SURE: [(u64, u64); 2] = [(16, 312_716), (28, 37_074)];
 
 /// lowest mean depth the validation covers well (samples of 30x and 35x were measured)
 const MIN_DEPTH: f64 = 25.0;
@@ -91,7 +94,8 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("m-hethom", "Das Verhältnis heterozygot zu homozygot hängt von der Herkunft ab (etwa 1,3 bis 2,2). Ein deutlich niedrigerer Wert kann auf verwandte Eltern deuten, ein deutlich höherer auf Fremd-DNA in der Probe.", "The ratio of heterozygous to homozygous depends on ancestry (about 1.3 to 2.2). A clearly lower value can point to related parents, a clearly higher one to foreign DNA in the sample."),
     ("method-text", "Kandidaten aus den Alignments, lokale De-Bruijn-Assemblierung der Haplotypen, Pair-HMM je Read und Haplotyp und diploide Genotypen nach dem Vorbild von GATK HaplotypeCaller. Zwei gelernte Modelle (Entscheidungsbäume, trainiert auf HG002, HG001 und HG005) verwerfen Fehlrufe und prüfen den Genotyp.", "Candidates from the alignments, local de Bruijn assembly of the haplotypes, a pair-HMM for each read and haplotype and diploid genotypes, after the model of GATK HaplotypeCaller. Two learned models (decision trees trained on HG002, HG001 and HG005) reject false calls and check the genotype."),
     ("method-paper", "Programm und Messungen: { $link }", "Program and measurements: { $link }"),
-    ("val-unseen", "{ $sample }, chr14, 30x, gegen GIAB v4.2.1: SNV { $snv } Fehler (GATK HaplotypeCaller { $snv_gatk }), Indel { $indel } Fehler (GATK { $indel_gatk }); Fehler = übersehene plus falsche Varianten. Ungesehen: Probe und Chromosom dienten weder zum Lernen noch zum Einstellen, einmal gemessen.", "{ $sample }, chr14, 30x, against GIAB v4.2.1: SNV { $snv } errors (GATK HaplotypeCaller { $snv_gatk }), indel { $indel } errors (GATK { $indel_gatk }); errors = missed plus false variants. Unseen: neither the sample nor the chromosome served for training or settings, measured once."),
+    ("val-unseen", "{ $sample }, chr11, 30x, gegen GIAB v4.2.1: SNV { $snv } Fehler (GATK HaplotypeCaller { $snv_gatk }), Indel { $indel } Fehler (GATK { $indel_gatk }); Fehler = übersehene plus falsche Varianten. Ungesehen: Dieses Chromosom diente bei keiner Probe zum Lernen oder Einstellen, einmal gemessen.", "{ $sample }, chr11, 30x, against GIAB v4.2.1: SNV { $snv } errors (GATK HaplotypeCaller { $snv_gatk }), indel { $indel } errors (GATK { $indel_gatk }); errors = missed plus false variants. Unseen: this chromosome served for training or settings in no sample, measured once."),
+    ("val-sure", "Ohne die Funde mit UNSURE (HG006 und HG007, chr11): { $snv_fp } falsche von { $snv_n } SNVs und { $indel_fp } falsche von { $indel_n } Indels. Gekennzeichnet sind dort etwa 9 % der SNVs und 27 % der Indels.", "Without the calls marked UNSURE (HG006 and HG007, chr11): { $snv_fp } false of { $snv_n } SNVs and { $indel_fp } false of { $indel_n } indels. About 9 % of the SNVs and 27 % of the indels there are marked."),
     ("val", "{ $sample }, chr20, 35x, gegen GIAB v4.2.1: SNV { $snv } Fehler (GATK HaplotypeCaller { $snv_gatk }), Indel { $indel } Fehler (GATK { $indel_gatk }); Fehler = übersehene plus falsche Varianten. An dieser Probe wurden Einstellungen ausgewählt, sie ist nicht ungesehen.", "{ $sample }, chr20, 35x, against GIAB v4.2.1: SNV { $snv } errors (GATK HaplotypeCaller { $snv_gatk }), indel { $indel } errors (GATK { $indel_gatk }); errors = missed plus false variants. Settings were chosen on this sample, so it is not unseen."),
     ("limit-regions", "Die Prüfung gilt für die GIAB-Vergleichsregionen der Autosomen. In Zentromeren, segmentalen Duplikationen und langen Wiederholungen sind kurze Reads oft nicht eindeutig; dort sind die Rufe unsicherer.", "The validation holds for the GIAB benchmark regions of the autosomes. In centromeres, segmental duplications and long repeats short reads are often ambiguous; calls there are less certain."),
     ("limit-size", "Nur SNVs und kleine Indels (bis etwa 50 Basen, mit der Assemblierung einzelne längere). Große Deletionen, Duplikationen, Inversionen und Kopienzahlen stehen hier nicht.", "SNVs and small indels only (up to about 50 bases, a few longer ones from the assembly). Large deletions, duplications, inversions and copy numbers are not here."),
@@ -250,10 +254,11 @@ pub fn build(prefix: &str) -> Result<Value, String> {
             f["certainty"]["level"] = json!("partial");
         }
     }
-    let validation: Vec<Value> = VALIDATION
+    let mut validation: Vec<Value> = VALIDATION
         .iter()
         .map(|v| json!({"id": v.sample, "text": tx(if v.unseen { "val-unseen" } else { "val" }, json!({"sample": v.sample, "snv": v.snv.0, "snv_gatk": v.snv.1, "indel": v.indel.0, "indel_gatk": v.indel.1})), "source": v.source()}))
         .collect();
+    validation.push(json!({"id": "sure", "text": tx("val-sure", json!({"snv_fp": SURE[0].0, "snv_n": thousands(SURE[0].1), "indel_fp": SURE[1].0, "indel_n": thousands(SURE[1].1)})), "source": VALIDATION[0].source()}));
     let mut limits: Vec<Value> = ["limit-regions", "limit-size", "limit-sexchr"].iter().map(|x| json!({"text": k(x), "sample": false})).collect();
     if low {
         limits.push(json!({"text": k("limit-low-depth"), "sample": true}));
@@ -410,6 +415,16 @@ mod tests {
             assert_eq!(v.indel, (get(t, "call-wgs", v.sample, "INDEL"), get(t, "gatk-hc", v.sample, "INDEL")), "{}", v.sample);
             let want = format!("| {} | {} | {} | {} | {} |", v.sample, v.snv.0, v.snv.1, v.indel.0, v.indel.1);
             assert!(readme.contains(&want), "README lacks {want}");
+        }
+        let t = std::fs::read_to_string(format!("{root}/{}", VALIDATION[0].source())).unwrap();
+        for (kind, want) in ["SNV", "INDEL"].iter().zip(SURE) {
+            let (mut fp, mut n) = (0, 0);
+            for f in t.lines().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f[0] == "call-wgs-sure" && f[2] == *kind) {
+                fp += f[5].parse::<u64>().unwrap();
+                n += f[3].parse::<u64>().unwrap() + f[5].parse::<u64>().unwrap();
+            }
+            assert_eq!((fp, n), want, "{kind}");
+            assert!(readme.contains(&format!("| {fp} of {n} |")), "README lacks {fp} of {n}");
         }
     }
 
