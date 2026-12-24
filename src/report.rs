@@ -51,7 +51,7 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("f-variants", "{ $snv } SNVs und { $indel } kleine Indels ohne Filter ({ $filtered } weitere Datensätze verworfen, mit Grund in der VCF)", "{ $snv } SNVs and { $indel } small indels passed ({ $filtered } more records rejected, with the reason in the VCF)"),
     ("f-tstv", "Verhältnis Transitionen zu Transversionen (Ts/Tv): { $v }", "Ratio of transitions to transversions (Ts/Tv): { $v }"),
     ("f-hethom", "Verhältnis heterozygoter zu homozygoten SNVs: { $v }", "Ratio of heterozygous to homozygous SNVs: { $v }"),
-    ("f-unsure", "Davon unsicher (Kennzeichen UNSURE): { $snv } SNVs und { $indel } andere. Das Modell gibt ihnen weniger als 99,5 % für die Variante oder den Genotyp; vor jeder Verwendung prüfen.", "Of these unsure (flag UNSURE): { $snv } SNVs and { $indel } others. The model gives them less than 99.5 % for the variant or the genotype; check them before any use."),
+    ("f-unsure", "Davon unsicher (Kennzeichen UNSURE): { $snv } SNVs und { $indel } andere. Variante oder Genotyp sind weniger als 99,5 % wahrscheinlich, oder einzelne Reads sprechen dagegen; vor jeder Verwendung prüfen.", "Of these unsure (flag UNSURE): { $snv } SNVs and { $indel } others. The variant or the genotype is less than 99.5 % probable, or some of the reads speak against it; check them before any use."),
     ("f-depth", "Mittlere Lesetiefe der Autosomen: { $v }x (ohne Duplikate, Mapping-Qualität ab 30)", "Mean read depth of the autosomes: { $v }x (without duplicates, mapping quality 30 or more)"),
     ("f-sex-XX", "Geschlechtschromosomen: XX (Tiefe X/Autosomen { $x }, Y/Autosomen { $y })", "Sex chromosomes: XX (depth X/autosomes { $x }, Y/autosomes { $y })"),
     ("f-sex-XY", "Geschlechtschromosomen: XY (Tiefe X/Autosomen { $x }, Y/Autosomen { $y })", "Sex chromosomes: XY (depth X/autosomes { $x }, Y/autosomes { $y })"),
@@ -244,6 +244,12 @@ pub fn build(prefix: &str) -> Result<Value, String> {
         quality.push(json!({"id": "sex", "label": k("q-sex"), "value": sex, "ok": sex != "unclear", "requirement": k("q-sex-req")}));
     }
     let all_ok = quality.iter().all(|q| q["ok"].as_bool() != Some(false));
+    // outside the checked range nothing that follows from the calls counts as certain
+    if !all_ok {
+        for f in findings.iter_mut().filter(|f| ["variants", "ts_tv", "het_hom"].contains(&f["id"].as_str().unwrap_or(""))) {
+            f["certainty"]["level"] = json!("partial");
+        }
+    }
     let validation: Vec<Value> = VALIDATION
         .iter()
         .map(|v| json!({"id": v.sample, "text": tx(if v.unseen { "val-unseen" } else { "val" }, json!({"sample": v.sample, "snv": v.snv.0, "snv_gatk": v.snv.1, "indel": v.indel.0, "indel_gatk": v.indel.1})), "source": v.source()}))
@@ -422,6 +428,7 @@ mod tests {
             std::fs::write(format!("{p}.json"), rep.to_string()).unwrap();
             let part = build_ok(&p);
             assert_eq!(part["quality"]["ok"], false);
+            assert_eq!(part["findings"][0]["certainty"]["level"], "partial");
             let mut body = part.clone();
             let sum = body.as_object_mut().unwrap().remove("checksum").unwrap();
             assert_eq!(sum["value"], crc(serde_json::to_string(&body).unwrap().as_bytes()));
