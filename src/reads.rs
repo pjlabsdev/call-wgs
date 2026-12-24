@@ -154,6 +154,41 @@ fn with_reader(path: &str, reference: Option<&str>, f: &mut dyn FnMut(&noodles::
     Ok(())
 }
 
+static DOWNSAMPLE: std::sync::LazyLock<u64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_DOWNSAMPLE").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+
+/// CALLWGS_DOWNSAMPLE=N: reads of one window, thinned while they arrive. Whenever they reach twice N
+/// bases per reference base, half of the pairs go, chosen by their name, so mates stay together and
+/// the shares of the alleles stay as they are. chrM of a 30x genome lies under 10,000 reads or more.
+pub struct Thin {
+    span: u64,
+    bases: u64,
+    bits: u32,
+}
+
+impl Thin {
+    pub fn new(span: u64) -> Thin {
+        Thin { span: span.max(1), bases: 0, bits: 0 }
+    }
+    fn keeps(&self, r: &Read) -> bool {
+        // FNV-1a, then mixed: the low bits decide
+        let h = r.name.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
+        let h = (h ^ (h >> 31)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32;
+        h & ((1u64 << self.bits) - 1) == 0
+    }
+    pub fn push(&mut self, v: &mut Vec<Read>, r: Read) {
+        if self.bits > 0 && !self.keeps(&r) {
+            return;
+        }
+        self.bases += r.seq.len() as u64;
+        v.push(r);
+        while *DOWNSAMPLE > 0 && self.bits < 20 && self.bases > 2 * *DOWNSAMPLE * self.span {
+            self.bits += 1;
+            v.retain(|r| self.keeps(r));
+            self.bases = v.iter().map(|r| r.seq.len() as u64).sum();
+        }
+    }
+}
+
 /// An open alignment file with its index, for many region queries (one per worker thread).
 pub struct Reader {
     rd: Rd,
@@ -247,5 +282,32 @@ impl Reader {
             }
         }
         Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thinning_keeps_pairs_together() {
+        let read = |i: usize, flags: u16| Read { name: format!("r{i}").into_bytes(), flags, tid: 0, start: i as u64 % 1000, end: i as u64 % 1000 + 100, mapq: 60, cigar: vec![(Op::Match, 100)], mate_tid: 0, mate_start: 0, tlen: 300, seq: vec![b'A'; 100], qual: vec![30; 100] };
+        // 20,000 pairs on 1000 bases: 4000x
+        let mut t = Thin::new(1000);
+        let mut v = vec![];
+        for i in 0..20_000 {
+            t.push(&mut v, read(i, 0x41));
+            t.push(&mut v, read(i, 0x81));
+        }
+        let depth = v.len() / 10;
+        assert!((150..=400).contains(&depth), "{depth}");
+        let first: Vec<&Vec<u8>> = v.iter().filter(|r| r.flags & 0x40 != 0).map(|r| &r.name).collect();
+        let second: Vec<&Vec<u8>> = v.iter().filter(|r| r.flags & 0x80 != 0).map(|r| &r.name).collect();
+        assert_eq!(first, second);
+        // an ordinary window stays whole
+        let mut t = Thin::new(1000);
+        let mut v = vec![];
+        (0..300).for_each(|i| t.push(&mut v, read(i, 0x41)));
+        assert_eq!(v.len(), 300);
     }
 }

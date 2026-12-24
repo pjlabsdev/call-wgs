@@ -70,7 +70,7 @@ pub fn progress(step: &str, done: u64, total: u64, since: f64) {
     let left = if done > 0 && done < total { Some(((t / done as f64) * (total - done) as f64 * 10.0).round() / 10.0) } else { None };
     emit(
         "progress",
-        json!({"step": step, "done": done, "total": total, "eta_s": left}),
+        json!({"step": step, "done": done, "total": total, "unit": "bases", "eta_s": left}),
         &format!("{step} {done}/{total}{}", left.map(|l| format!(", about {l:.0}s left")).unwrap_or_default()),
     );
 }

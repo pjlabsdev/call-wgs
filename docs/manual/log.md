@@ -12,7 +12,7 @@ Every event has `schema`, `seq` (from 1), `t` (seconds since the start) and `kin
 | `header` | `tool`, `version`, `commit`, `platform`, `mode` (bam, cram), `command`, `parameters`, `environment_set` (every `CALLWGS_*` variable set), `defaults`, `inputs` (`name`, `bytes`, `crc32`, `crc32_scope`), `reference` |
 | `begin` | `step` |
 | `end` | `step`, `seconds`, `peak_mb` (Linux only, else null), `counts` |
-| `progress` | `step`, `done`, `total` (bases), `eta_s`; at most every 2 seconds |
+| `progress` | `step`, `done`, `total`, `unit` (`bases`), `eta_s`; at most every 2 seconds |
 | `decision` | `step`, `subject`, `decision`, `reason`, `values` |
 | `error` | `code`, `message`, `what`, `cause`, `fix` ([error codes](errors.md)) |
 | `end_run` | `ok`, `seconds`, `peak_mb`, `outputs`; last line of a finished run |
