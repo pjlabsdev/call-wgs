@@ -1437,6 +1437,54 @@ static PRIOR12: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cf
 
 static CONFLICT_SEQ: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CONFLICT_SEQ").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
+/// Records of two different alleles, each a set of events, over their common span: REF, first and
+/// second ALT, genotype. CALLWGS_SPLIT_PARTS=1 (`apart`): events apart from each other get a record
+/// each. One false long deletion among the candidates joined places 136 bases apart into one record
+/// with 138 bases of REF, in which a comparison or a database lookup misses the variant.
+fn split_parts(s1: &[&Allele], s2: &[&Allele], rf: &[u8], off: u64, apart: bool) -> Vec<(Allele, Option<Vec<u8>>, (u8, u8))> {
+    let mut ev: Vec<(u64, u64)> = s1.iter().chain(s2).map(|a| (a.pos, a.pos + a.r#ref.len() as u64)).collect();
+    ev.sort();
+    let mut parts: Vec<(u64, u64)> = vec![];
+    for (a, b) in ev {
+        match parts.last_mut() {
+            Some(l) if a < l.1 || !apart => l.1 = l.1.max(b),
+            _ => parts.push((a, b)),
+        }
+    }
+    let alt_of = |s: &[&Allele], ps: u64, pe: u64| {
+        let mut evs: Vec<&&Allele> = s.iter().filter(|a| a.pos >= ps && a.pos < pe).collect();
+        evs.sort_by_key(|a| a.pos);
+        let mut v = vec![];
+        let mut pos = ps;
+        for a in evs {
+            v.extend(&rf[(pos - off) as usize..(a.pos - off) as usize]);
+            v.extend(&a.alt);
+            pos = a.pos + a.r#ref.len() as u64;
+        }
+        v.extend(&rf[(pos - off) as usize..(pe - off) as usize]);
+        v
+    };
+    parts
+        .into_iter()
+        .map(|(ps, pe)| {
+            let refs = rf[(ps - off) as usize..(pe - off) as usize].to_vec();
+            let (a1, a2) = (alt_of(s1, ps, pe), alt_of(s2, ps, pe));
+            let (alt, alt2, gt) = if a1 == a2 {
+                (a1, None, (1, 1))
+            } else if a1 == refs {
+                (a2, None, (0, 1))
+            } else if a2 == refs {
+                (a1, None, (0, 1))
+            } else {
+                (a1, Some(a2), (1, 2))
+            };
+            (Allele { pos: ps, r#ref: refs, alt }, alt2, gt)
+        })
+        .collect()
+}
+
+static SPLIT_PARTS: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SPLIT_PARTS").is_ok_and(|v| v == "1"));
+
 static STRAND_KEEP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_STRAND_KEEP").is_ok_and(|v| v == "1"));
 
 static CL_REST: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CL_REST").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
@@ -2140,9 +2188,6 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             let gq = ((sorted[0] - sorted.get(1).copied().unwrap_or(f64::NEG_INFINITY)) * 10.0).round().clamp(0.0, 99.0) as u32;
             // records: one per event of the called allele; two different alleles at the site give one
             // record over their span with a common REF and two ALTs
-            let span = |sg: &Vec<usize>| {
-                (sg.iter().map(|&e| cl[e].pos).min().unwrap(), sg.iter().map(|&e| cl[e].pos + cl[e].r#ref.len() as u64).max().unwrap())
-            };
             // CALLWGS_SPLIT_12=1: two alleles whose events sit at different positions (e.g. a deletion
             // on one haplotype and a substitution inside it on the other) are written as one record
             // per event, as GATK: an event inside the other allele's deletion gets the allele *
@@ -2167,24 +2212,8 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
                     })
                     .collect()
             } else if bx != 0 && bx != by {
-                let (s1, s2) = (&sigs[bx - 1], &sigs[by - 1]);
-                let ((p1, e1), (p2, e2)) = (span(s1), span(s2));
-                let (ps, pe) = (p1.min(p2), e1.max(e2));
-                let alt_of = |sg: &Vec<usize>| {
-                    let mut evs: Vec<&Allele> = sg.iter().map(|&e| &cl[e]).collect();
-                    evs.sort_by_key(|a| a.pos);
-                    let mut v = vec![];
-                    let mut pos = ps;
-                    for a in evs {
-                        v.extend(&rf[(pos - off) as usize..(a.pos - off) as usize]);
-                        v.extend(&a.alt);
-                        pos = a.pos + a.r#ref.len() as u64;
-                    }
-                    v.extend(&rf[(pos - off) as usize..(pe - off) as usize]);
-                    v
-                };
-                let refs = rf[(ps - off) as usize..(pe - off) as usize].to_vec();
-                vec![(Allele { pos: ps, r#ref: refs, alt: alt_of(s1) }, Some(alt_of(s2)), (1u8, 2u8))]
+                let of = |sg: &Vec<usize>| sg.iter().map(|&e| &cl[e]).collect::<Vec<_>>();
+                split_parts(&of(&sigs[bx - 1]), &of(&sigs[by - 1]), rf, off, *SPLIT_PARTS)
             } else {
                 sigs[by - 1].iter().map(|&e| (cl[e].clone(), None, if bx == 0 { (0, 1) } else { (1, 1) })).collect()
             };
@@ -2585,4 +2614,27 @@ pub fn bench_hmm() {
         s += pair_hmm(&rr, &hm);
     }
     eprintln!("dispatch: {:.0} Mcells/s (sum {s:.3})", 2000.0 * 150.0 * 350.0 / t.elapsed().as_secs_f64() / 1e6);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn events_apart_get_a_record_each() {
+        let rf = b"GGCAAAACCTGACTTAGG";
+        let a = |pos: u64, r: &str, alt: &str| Allele { pos: 100 + pos, r#ref: r.into(), alt: alt.into() };
+        let (one, two, both, snv) = (a(2, "C", "CA"), a(2, "C", "CAA"), a(13, "TTA", "T"), a(9, "T", "G"));
+        // insertions of different length at one place, the SNV on one allele, the deletion on both
+        let (s1, s2) = ([&one, &snv, &both], [&two, &both]);
+        let v = split_parts(&s1, &s2, rf, 100, true);
+        assert_eq!(v, vec![(one.clone(), Some(b"CAA".to_vec()), (1, 2)), (snv.clone(), None, (0, 1)), (both.clone(), None, (1, 1))]);
+        // as before: one record over everything
+        let v = split_parts(&s1, &s2, rf, 100, false);
+        assert_eq!(v, vec![(a(2, "CAAAACCTGACTTA", "CAAAAACCGGACT"), Some(b"CAAAAAACCTGACT".to_vec()), (1, 2))]);
+        // events that overlap stay together
+        let long = a(8, "CTGA", "C");
+        let v = split_parts(&[&one, &long], &[&two, &snv], rf, 100, true);
+        assert_eq!(v, vec![(one, Some(b"CAA".to_vec()), (1, 2)), (a(8, "CTGA", "C"), Some(b"CGGA".to_vec()), (1, 2))]);
+    }
 }
