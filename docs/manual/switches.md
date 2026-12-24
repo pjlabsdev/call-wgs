@@ -36,6 +36,14 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_PRIOR12_SUP` | 3 | reads each of two different alleles needs, so that the site gets the prior of a homozygous one |
 | `CALLWGS_FLIP_MARGIN` | 10 | the genotype model does not overturn an indel genotype that the reads favour by more than this (log10) |
 | `CALLWGS_CLIP_NEAR` | 5 | such clips count only without another candidate within this many bases |
+| `CALLWGS_SV_MIN` | 0.6 | `sv`: smallest probability of the learned model for PASS |
+| `CALLWGS_SV_WIDE` | 1 | `sv`: `0`: the other end is only looked for within 20,000 bases, not at the places the pairs point to |
+| `CALLWGS_SV_CROWD` | 12 | `sv`: more calls than this within 50,000 bases on either side get the filter Crowded; `0`: no such filter |
+| `CALLWGS_SV_MODEL`, `CALLWGS_SV_GT_MODEL` | 1 | `sv`: learned models for real or false and for the genotype; `0`: none, or a file |
+| `CALLWGS_CNV_SWITCH` | 20 | `cnv`: cost of leaving the normal copy number (natural logarithm); lower finds more and more false ones |
+| `CALLWGS_CNV_MIN_LEN` | 2000 | `cnv`: shorter segments get the filter Short |
+| `CALLWGS_CNV_UNCLEAR` | 0.05 | `cnv`: segments with a larger fraction of reads below mapping quality 20 get the filter Repeats |
+| `CALLWGS_CNV_COUNTS` | off | `cnv`: read the counts from a text file (contig, window of 100 bases, clear, unclear) instead of the alignments |
 | `CALLWGS_DEFAULTS` | on | `0`: start from the bare method of brca12-wgs 2.0; only variables that are set count |
 | `CALLWGS_SORT_OUT` | on | `0` (with `CALLWGS_DEDUP=0`): records in the order of the work units, as before |
 | `CALLWGS_FEATURES` | off | `1`: write every candidate with the features of the learned models (for [validate](validate.md)) |

@@ -19,4 +19,5 @@ call-wgs html PREFIX.json                    # page and report part
 ```
 
 Run quality: mean depth of the autosomes at least 25x; for a whole genome Ts/Tv of 1.9 to 2.2; sex
-chromosomes clearly XX or XY. A value without a check mark is shown for information.
+chromosomes clearly XX or XY. For `sv`: mean depth and fragment length; for `cnv`: reads per bin and
+noise. A value without a check mark is shown for information.

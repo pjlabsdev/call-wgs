@@ -19,6 +19,11 @@ Every event has `schema`, `seq` (from 1), `t` (seconds since the start) and `kin
 
 Steps: `call` (counts `bases`, `reads`, `records` = `pass` + `filtered`) and `write` (`files`).
 
+`call-wgs sv` has the step `sv` (counts `bases`, `reads`, `breakpoints`, `candidates`, `records` =
+`pass` + `filtered`) and decides on `library` (length of the fragments); `call-wgs cnv` has `depth`
+(`bases`, `reads`) and `segments` (`segments` = `pass` + `filtered`) and decides on `copies of X and
+Y` and `noise`.
+
 Decisions: `reference` (genome build by the length of chromosome 1), `sample` (where the name comes
 from), `filter NAME` (records rejected by each filter), `sex` (XX, XY, unclear or not_determined,
 with the two depth ratios).

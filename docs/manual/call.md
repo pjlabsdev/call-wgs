@@ -1,5 +1,8 @@
 # Running call-wgs
 
+This page is about SNVs and small indels. The commands for [structural variants](sv.md) and
+[copy numbers](cnv.md) take the same options (without `--chunk`) and write the same set of files.
+
 ```
 call-wgs call --bam IN.bam|IN.cram --ref REF.fa --out PREFIX.vcf.gz [options]
 call-wgs faidx REF.fa

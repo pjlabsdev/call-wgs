@@ -1,11 +1,13 @@
 # call-wgs
 
-SNVs and small indels from whole-genome short reads (BAM or CRAM), in one Rust program without any
-external tool at run time. It is built to replace GATK HaplotypeCaller and bcftools call; structural
-variants (Delly, Manta) and copy numbers (CNVkit) are in work and not part of this version.
+SNVs, small indels, structural variants and copy numbers from whole-genome short reads (BAM or CRAM),
+in one Rust program without any external tool at run time. It is built to replace GATK
+HaplotypeCaller and bcftools call (`call-wgs call`), Manta and Delly (`sv`) and CNVkit (`cnv`).
 Research use only.
 
 ## Accuracy
+
+### SNVs and small indels
 
 Errors (missed plus false variants) on chr20 at 35x against GIAB v4.2.1, counted with RTG vcfeval:
 
@@ -20,12 +22,45 @@ is unseen. Files and commands: [validation](validation/README.md).
 
 A 30x genome takes about 20 minutes and 3 GB of memory on a MacBook with 10 cores (HG002).
 
+### Structural variants
+
+HG002 at 35x, chr15, 16, 21 and 22, variants of 50 bases or more against the T2T-Q100 truth v0.9,
+compared with truvari (sequence similarity of 70 % or more):
+
+| Program | Real ones found | False | Missed |
+|---|---|---|---|
+| call-wgs | 730 | 131 | 2140 |
+| Manta 1.6 | 465 | 117 | 2405 |
+| Delly 2.8 | 239 | 103 | 2631 |
+
+Most of the truth lies in tandem repeats or is longer than a read, where short reads show little. The
+models were trained on other chromosomes of the same sample; an unseen sample is not measured yet.
+
+### Copy numbers
+
+HG002 at 35x, chr15 to chr22, 5,000 bases or more, against the same truth. A call counts as found
+when call and truth each cover half of the other:
+
+| Program | Kind | Found | False | Missed |
+|---|---|---|---|---|
+| call-wgs | deletion | 16 | 1 | 16 |
+| CNVkit 0.9.14 | deletion | 5 | 11 | 27 |
+| call-wgs | duplication | 1 | 6 | 19 |
+| CNVkit 0.9.14 | duplication | 5 | 11 | 15 |
+
+On these eight chromosomes call-wgs took 27 s and CNVkit 148 s with 4 threads. CNVkit finds more of
+the duplications. In the whole genome call-wgs found 119 of 221 deletions with 7 false ones, and 5 of
+48 duplications with 18 false ones. The settings were chosen on chr1 to chr3 of the same sample; an
+unseen sample is not measured yet.
+
 ## Use
 
 ```bash
 cargo build --release
 call-wgs faidx GRCh38.fa                 # once per reference
 call-wgs call --bam sample.bam --ref GRCh38.fa --out out/sample.vcf.gz
+call-wgs sv   --bam sample.bam --ref GRCh38.fa --out out/sample.sv.vcf.gz
+call-wgs cnv  --bam sample.bam --ref GRCh38.fa --out out/sample.cnv.vcf.gz
 open out/sample.html                     # Linux: xdg-open
 ```
 
@@ -36,7 +71,7 @@ report part for Genome and a run log. Manual: [docs/manual](docs/manual/README.m
 
 - All chromosomes are called as diploid, also X, Y and M.
 - Measured on GRCh38, 30x and 35x Illumina reads of 150 bases, in the GIAB benchmark regions.
-- Variants above about 50 bases are found only in part.
+- Structural variants and copy numbers in repeats are found only in part.
 
 ## License
 

@@ -24,7 +24,7 @@ const MIN_DEPTH: f64 = 25.0;
 const MIN_SNV: u64 = 20_000;
 
 /// (key, German, English); `{ $name }` is an argument
-const MSG: &[(&str, &str, &str)] = &[
+pub const MSG: &[(&str, &str, &str)] = &[
     ("title", "Varianten: SNVs und kleine Indels", "Variants: SNVs and small indels"),
     ("ruo", "Nur für Forschung (RUO). Kein Medizinprodukt. Diese Seite zählt Varianten; was eine einzelne Variante bedeutet, sagt erst die Annotation, und jede medizinische Entscheidung braucht ärztliche Beratung und einen Labortest.", "Research use only (RUO). Not a medical device. This page counts variants; what a single variant means comes from the annotation, and any medical decision needs medical counselling and a laboratory test."),
     ("sec-findings", "Kernaussagen", "Key findings"),
@@ -149,7 +149,7 @@ pub fn thousands(n: u64) -> String {
 pub fn load(prefix: &str) -> Result<(Vec<u8>, Value), String> {
     let raw = std::fs::read(format!("{prefix}.json")).map_err(|e| format!("{prefix}.json: {e}"))?;
     let rep: Value = serde_json::from_slice(&raw).map_err(|e| format!("{prefix}.json: {e}"))?;
-    if rep["schema"] != crate::stats::SCHEMA {
+    if ![crate::stats::SCHEMA, crate::sv::SCHEMA, crate::cnv::SCHEMA].iter().any(|s| rep["schema"] == *s) {
         return Err(format!("{prefix}.json is not a call-wgs result"));
     }
     Ok((raw, rep))
@@ -173,6 +173,16 @@ pub fn build(prefix: &str) -> Result<Value, String> {
         "result": {"file": file, "schema": rep["schema"], "crc32": crc(&raw)},
         "notice": k("ruo"),
     });
+    let (sv, cnv) = (rep["schema"] == crate::sv::SCHEMA, rep["schema"] == crate::cnv::SCHEMA);
+    if sv || cnv {
+        let (fields, ftl) = if sv { (crate::svreport::fields(&rep, &file), crate::svreport::ftl as fn(bool) -> String) } else { (crate::cnvreport::fields(&rep, &file), crate::cnvreport::ftl as fn(bool) -> String) };
+        let mut part = Map::new();
+        part.insert("schema".into(), json!(SCHEMA));
+        part.insert("head".into(), head);
+        part.extend(fields.into_iter().map(|(k, v)| (k.to_string(), v)));
+        part.insert("messages".into(), json!({"de": ftl(true), "en": ftl(false)}));
+        return Ok(sealed(part));
+    }
     let num = |v: &Value| thousands(u(v));
     let enough = u(&rep["snv"]["n"]) >= MIN_SNV;
     let src = |p: &str| json!({"file": file, "path": p});
@@ -245,9 +255,14 @@ pub fn build(prefix: &str) -> Result<Value, String> {
     part.insert("limits".into(), json!(limits));
     part.insert("references".into(), refs);
     part.insert("messages".into(), json!({"de": ftl(true), "en": ftl(false)}));
+    Ok(sealed(part))
+}
+
+/// the part with its checksum
+fn sealed(mut part: Map<String, Value>) -> Value {
     let body = serde_json::to_string(&Value::Object(part.clone())).unwrap();
     part.insert("checksum".into(), json!({"algorithm": "crc32", "scope": "the part as compact JSON without this field", "value": crc(body.as_bytes())}));
-    Ok(Value::Object(part))
+    Value::Object(part)
 }
 
 /// write `PREFIX.report.json`

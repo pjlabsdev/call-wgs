@@ -33,3 +33,30 @@ rtg vcfeval -b HG003_GRCh38_1_22_v4.2.1_benchmark.vcf.gz -c q.vcf.gz -t chr20.sd
     -e chr20.bed -o ev --output-mode=ga4gh       # chr20.bed: chr20 aus ..._noinconsistent.bed
 call-wgs-validate count --ga4gh ev/output.vcf.gz --tool call-wgs --sample HG003
 ```
+
+### Strukturvarianten
+
+`results/sv_hg002.tsv`: HG002 (35x, gleicher Ort wie oben, Ausschnitte je Chromosom), Gruppe `check` =
+chr15, 16, 21, 22. Trainiert wurde auf chr17 bis chr20. Wahrheit:
+`GRCh38_HG002-T2TQ100-V0.9_stvar.vcf.gz` und `.benchmark.bed` (Genome in a Bottle), Varianten ab 50 Basen.
+Vergleich: Manta 1.6.0 und Delly 2.8.5 (`delly sr`), jeweils mit Vorgaben, nur PASS.
+
+```bash
+call-wgs sv --bam HG002.chr21.bam --ref GRCh38_no_alt.fa --out q.vcf.gz --region chr21
+truvari bench -b truth_21.vcf.gz -c q.vcf.gz -o ev21 --includebed bed_21.bed --passonly -N \
+    --pick ac -d -f GRCh38_no_alt.fa                     # truvari 5.5.0
+call-wgs-validate sv-count --tool call-wgs --group check --bench ev15,ev16,ev21,ev22
+```
+
+### Kopienzahlen
+
+`results/cnv_hg002.tsv`: HG002, dieselbe Wahrheit, Ereignisse ab 5 000 Basen. Schwellen gewählt an chr1
+bis chr3. `chr15-22`: Vergleich mit CNVkit 0.9.14 (`batch -n -m wgs`, Vorgaben) auf den acht
+zusammengefügten Ausschnitten. `genome`: ganzes Genom aus `HG002.novaseq.pcr-free.35x.dedup.grch38_no_alt.bam`,
+als Zähldatei (Contig, Fenster zu 100 Basen, Reads mit Mapping-Qualität ab 20, darunter) gelesen.
+
+```bash
+call-wgs cnv --bam HG002.bam --ref GRCh38_no_alt.fa --out q.vcf
+call-wgs-validate cnv-count --tool call-wgs --truth GRCh38_HG002-T2TQ100-V0.9_stvar.vcf.gz \
+    --bed GRCh38_HG002-T2TQ100-V0.9_stvar.benchmark.bed --calls q.vcf --contigs chr15,chr16,...
+```
