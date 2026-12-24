@@ -16,6 +16,8 @@ const PROTOCOL: &str = "2025-06-18";
 pub const PAGES: &[(&str, &str)] = &[
     ("index", include_str!("../docs/manual/README.md")),
     ("call", include_str!("../docs/manual/call.md")),
+    ("sv", include_str!("../docs/manual/sv.md")),
+    ("cnv", include_str!("../docs/manual/cnv.md")),
     ("method", include_str!("../docs/manual/method.md")),
     ("output", include_str!("../docs/manual/output.md")),
     ("report", include_str!("../docs/manual/report.md")),
@@ -42,8 +44,8 @@ fn tools() -> Value {
     let s = |props: Value, req: &[&str]| json!({"type": "object", "properties": props, "required": req});
     json!([
         {"name": "run_start", "title": "Start a calling run",
-         "description": "Start call-wgs on this computer: SNVs and small indels from one BAM or CRAM (with index) against its reference FASTA (with .fai). Results and the run log are written to PREFIX.*. A 30x genome takes about 20 minutes on 10 cores. Returns a run_id.",
-         "inputSchema": s(json!({"input": {"type": "string", "description": "file.bam or file.cram"}, "reference": {"type": "string", "description": "FASTA the reads were aligned to"}, "prefix": {"type": "string", "description": "output prefix, e.g. /data/out/SAMPLE"}, "threads": {"type": "integer"}, "regions": {"type": "array", "items": {"type": "string"}, "description": "e.g. chr20 or chr20:1000000-2000000; default all chromosomes"}, "sample": {"type": "string"}}), &["input", "reference", "prefix"]),
+         "description": "Start call-wgs on this computer: SNVs and small indels (command call, the default), structural variants of 50 bases or more (sv) or copy numbers from the read depth (cnv) from one BAM or CRAM (with index) against its reference FASTA (with .fai). Results and the run log are written to PREFIX.*; give each command its own prefix. A 30x genome takes about 20 minutes on 10 cores with call. Returns a run_id.",
+         "inputSchema": s(json!({"command": {"type": "string", "enum": ["call", "sv", "cnv"]}, "input": {"type": "string", "description": "file.bam or file.cram"}, "reference": {"type": "string", "description": "FASTA the reads were aligned to"}, "prefix": {"type": "string", "description": "output prefix, e.g. /data/out/SAMPLE"}, "threads": {"type": "integer"}, "regions": {"type": "array", "items": {"type": "string"}, "description": "e.g. chr20 or chr20:1000000-2000000; default all chromosomes"}, "sample": {"type": "string"}}), &["input", "reference", "prefix"]),
          "annotations": {"readOnlyHint": false, "destructiveHint": false, "openWorldHint": false}},
         {"name": "run_status", "title": "Status and progress of a run",
          "description": "State (running, finished, failed, interrupted, cancelled), last step, progress with estimated time left, and the error with its code if the run failed. Give run_id, or prefix for any run with a log.",
@@ -54,7 +56,7 @@ fn tools() -> Value {
          "inputSchema": s(json!({"run_id": {"type": "string"}}), &["run_id"]),
          "annotations": {"readOnlyHint": false, "destructiveHint": true, "openWorldHint": false}},
         {"name": "result_read", "title": "Read the result",
-         "description": "Key numbers of a finished run: PREFIX.json (schema genome.call.v1): SNVs, indels, Ts/Tv, het/hom, depth, sex chromosomes, counts per chromosome. With contig only the counts of that chromosome. The variants themselves are in PREFIX.vcf.gz; use variants_read for a region.",
+         "description": "Key numbers of a finished run: PREFIX.json (schema genome.call.v1, genome.sv.v1 or genome.cnv.v1): numbers by kind, depth, counts per chromosome, for sv and cnv also the longest ones. With contig only the counts of that chromosome. The variants themselves are in PREFIX.vcf.gz; use variants_read for a region.",
          "inputSchema": s(json!({"prefix": {"type": "string"}, "contig": {"type": "string"}}), &["prefix"]),
          "annotations": {"readOnlyHint": true, "openWorldHint": false}},
         {"name": "variants_read", "title": "Read the variants of a region",
@@ -66,7 +68,7 @@ fn tools() -> Value {
          "inputSchema": s(json!({"prefix": {"type": "string"}, "kind": {"type": "string"}, "step": {"type": "string"}, "contains": {"type": "string"}, "after_seq": {"type": "integer"}, "limit": {"type": "integer"}}), &["prefix"]),
          "annotations": {"readOnlyHint": true, "openWorldHint": false}},
         {"name": "explain", "title": "Explain a decision",
-         "description": "What the run decided on its own about one subject, with reason and values: reference (genome build), sample, sex, or filter ML, filter QD, filter FS.",
+         "description": "What the run decided on its own about one subject, with reason and values: reference (genome build), sample, sex, or filter NAME (ML, QD, FS, LowQual, ...).",
          "inputSchema": s(json!({"prefix": {"type": "string"}, "subject": {"type": "string"}}), &["prefix", "subject"]),
          "annotations": {"readOnlyHint": true, "openWorldHint": false}},
         {"name": "version", "title": "Program version",
@@ -137,7 +139,11 @@ impl Server {
             "run_start" => {
                 let prefix = str_arg(a, "prefix").ok_or("prefix missing")?;
                 let (input, reference) = (str_arg(a, "input").ok_or("input missing")?, str_arg(a, "reference").ok_or("reference missing")?);
-                let mut args: Vec<String> = ["call", "--bam", input, "--ref", reference, "--out"].map(String::from).to_vec();
+                let command = str_arg(a, "command").unwrap_or("call");
+                if !["call", "sv", "cnv"].contains(&command) {
+                    return Err(format!("command {command}: call, sv or cnv expected"));
+                }
+                let mut args: Vec<String> = [command, "--bam", input, "--ref", reference, "--out"].map(String::from).to_vec();
                 args.push(format!("{prefix}.vcf.gz"));
                 if let Some(t) = a.get("threads").and_then(|v| v.as_u64()) {
                     args.extend(["--threads".into(), t.to_string()]);
@@ -214,7 +220,7 @@ impl Server {
             }
             "version" => Ok(json!({
                 "tool": "call-wgs", "version": env!("CARGO_PKG_VERSION"), "commit": option_env!("CALL_WGS_COMMIT").unwrap_or("unknown"),
-                "log_schema": crate::runlog::SCHEMA, "result_schema": crate::stats::SCHEMA, "report_schema": crate::report::SCHEMA,
+                "log_schema": crate::runlog::SCHEMA, "result_schema": crate::stats::SCHEMA, "sv_schema": crate::sv::SCHEMA, "cnv_schema": crate::cnv::SCHEMA, "report_schema": crate::report::SCHEMA,
                 "defaults": crate::cfg::DEFAULTS.iter().map(|(k, v)| (k.to_string(), json!(v))).collect::<serde_json::Map<_, _>>(),
             })),
             _ => Err(format!("unknown tool {name}")),
@@ -260,8 +266,8 @@ impl Server {
             "initialize" => Ok(json!({
                 "protocolVersion": p["protocolVersion"].as_str().unwrap_or(PROTOCOL),
                 "capabilities": {"tools": {"listChanged": false}, "resources": {"listChanged": false}},
-                "serverInfo": {"name": "call-wgs", "title": "call-wgs small variants", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": "SNVs and small indels from a whole-genome BAM or CRAM on this computer. Start with run_start, follow with run_status, then read result_read (key numbers) and variants_read (records of a region). Research use only."
+                "serverInfo": {"name": "call-wgs", "title": "call-wgs variants", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": "SNVs and small indels, structural variants and copy numbers from a whole-genome BAM or CRAM on this computer. Start with run_start, follow with run_status, then read result_read (key numbers) and variants_read (records of a region). Research use only."
             })),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tools()})),

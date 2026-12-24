@@ -34,6 +34,11 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("CALLWGS_FLIP_MARGIN", "10"),
     ("CALLWGS_CLIP_NEAR", "5"),
     ("CALLWGS_DOWNSAMPLE", "200"),
+    ("CALLWGS_SV_MIN", "0.6"),
+    ("CALLWGS_SV_WIDE", "1"),
+    ("CALLWGS_CNV_SWITCH", "20"),
+    ("CALLWGS_CNV_MIN_LEN", "2000"),
+    ("CALLWGS_CNV_UNCLEAR", "0.05"),
 ];
 
 /// value of a switch: the environment first, then the measured default
@@ -50,7 +55,7 @@ pub fn var(name: &str) -> Result<String, std::env::VarError> {
 mod tests {
     #[test]
     fn every_default_is_read_somewhere() {
-        let src = [include_str!("caller.rs"), include_str!("main.rs"), include_str!("reads.rs"), include_str!("assemble.rs")].concat();
+        let src = [include_str!("caller.rs"), include_str!("main.rs"), include_str!("reads.rs"), include_str!("assemble.rs"), include_str!("sv.rs"), include_str!("cnv.rs")].concat();
         for (k, _) in super::DEFAULTS {
             assert!(src.contains(&format!("cfg::var(\"{k}\")")), "{k}");
         }

@@ -10,8 +10,9 @@ files; nothing goes over the network. The only action that stops something is `r
 
 ## run_start
 
-Starts a run: `input` (BAM or CRAM), `reference`, `prefix`, optional `threads`, `regions`, `sample`.
-Returns `run_id`, `prefix` and the log path.
+Starts a run: `command` (`call`, the default, [`sv`](sv.md) or [`cnv`](cnv.md)), `input` (BAM or CRAM), `reference`, `prefix`, optional `threads`, `regions`, `sample`.
+Every command needs its own
+`prefix`, since the file names are the same. Returns `run_id`, `prefix` and the log path.
 
 ## run_status
 

@@ -205,6 +205,62 @@ fn short(contig: &str) -> String {
     contig.strip_prefix("chr").unwrap_or(contig).to_string()
 }
 
+/// letters of the report number
+fn number(rep: &Value) -> &'static str {
+    if rep["schema"] == crate::sv::SCHEMA { "SV" } else if rep["schema"] == crate::cnv::SCHEMA { "CNV" } else { "CALL" }
+}
+
+/// two bars per length class: deletions, and everything that adds or turns sequence
+fn fig_sizes(rep: &Value, de: bool) -> String {
+    let mut rows = vec![];
+    for (i, f) in rep["size_from"].as_array().into_iter().flatten().enumerate() {
+        let at = |k: &str| rep[k]["sizes"][i].as_f64().unwrap_or(0.0);
+        rows.push((thousands(f.as_u64().unwrap_or(0)), at("deletion")));
+        rows.push((String::new(), at("insertion") + at("duplication") + at("inversion")));
+    }
+    bars(&rows, &|i| if i % 2 == 0 { "vr" } else { "va" }, 2, if de { "Länge in Basen, ab" } else { "length in bases, from" }, if de { "Varianten" } else { "variants" })
+}
+
+/// copies along the genome: one point per million bases, chromosomes in turn, coloured against the
+/// normal number
+fn fig_profile(rep: &Value, de: bool) -> String {
+    let cs: Vec<&Value> = rep["contigs"].as_array().into_iter().flatten().collect();
+    let len = |c: &Value| c["profile"].as_array().map_or(0, |p| p.len()) as f64;
+    let total: f64 = cs.iter().map(|c| len(c)).sum::<f64>().max(1.0);
+    let (l, wd, y0, h, top) = (60.0, 820.0, 190.0, 170.0, 6.0);
+    let y = |v: f64| y0 - v.min(top) / top * h;
+    let mut o = format!("<svg viewBox=\"0 0 900 240\" role=\"img\" aria-label=\"{}\">", if de { "Kopien entlang des Genoms" } else { "copies along the genome" });
+    for v in 0..=6 {
+        o.push_str(&format!("<line class=\"grid\" x1=\"{l}\" y1=\"{0:.1}\" x2=\"{1:.1}\" y2=\"{0:.1}\"/><text class=\"ax\" x=\"{2:.1}\" y=\"{3:.1}\" text-anchor=\"end\">{v}</text>", y(v as f64), l + wd, l - 6.0, y(v as f64) + 4.0));
+    }
+    let mut at = 0.0;
+    let mut last = f64::MIN;
+    for (i, c) in cs.iter().enumerate() {
+        let name = short(&val(&c["contig"]));
+        let normal = match name.as_str() { "X" => num(&rep["ploidy_x"]), "Y" => num(&rep["ploidy_y"]), _ => 2.0 };
+        let (x0, x1) = (l + at / total * wd, l + (at + len(c)) / total * wd);
+        if i > 0 {
+            o.push_str(&format!("<line class=\"sep\" x1=\"{x0:.1}\" y1=\"{:.1}\" x2=\"{x0:.1}\" y2=\"{y0}\"/>", y0 - h));
+        }
+        for (j, v) in c["profile"].as_array().into_iter().flatten().enumerate() {
+            let Some(v) = v.as_f64() else { continue };
+            o.push_str(&format!("<circle class=\"{}\" cx=\"{:.1}\" cy=\"{:.1}\" r=\"2\"><title>{} {} Mb: {v}</title></circle>", if (v - normal).abs() > 0.5 { "va" } else { "vr" }, l + (at + j as f64 + 0.5) / total * wd, y(v), esc(&name), j + 1));
+        }
+        let mid = (x0 + x1) / 2.0;
+        // names that would touch their neighbour are left out
+        if mid - last > 8.0 * (name.len() as f64 + 1.0) {
+            o.push_str(&format!("<text class=\"ax\" x=\"{mid:.1}\" y=\"{}\" text-anchor=\"middle\">{}</text>", y0 + 16.0, esc(&name)));
+            last = mid;
+        }
+        at += len(c);
+    }
+    o.push_str(&format!(
+        "<line class=\"axl\" x1=\"{l}\" y1=\"{y0}\" x2=\"{:.1}\" y2=\"{y0}\"/><line class=\"axl\" x1=\"{l}\" y1=\"{y0}\" x2=\"{l}\" y2=\"{:.1}\"/><text class=\"axt\" x=\"{:.1}\" y=\"232\" text-anchor=\"middle\">{}</text><text class=\"axt\" transform=\"translate(14,{:.1}) rotate(-90)\" text-anchor=\"middle\">{}</text></svg>",
+        l + wd, y0 - h, l + wd / 2.0, if de { "Chromosom" } else { "chromosome" }, y0 - h / 2.0, if de { "Kopien" } else { "copies" }
+    ));
+    o
+}
+
 /// read depth per chromosome
 fn fig_depth(rep: &Value, de: bool) -> String {
     let rows: Vec<(String, f64)> = rep["contigs"].as_array().into_iter().flatten().filter(|c| !matches!(short(&val(&c["contig"])).as_str(), "M" | "MT")).map(|c| (short(&val(&c["contig"])), num(&c["depth"]))).collect();
@@ -236,6 +292,8 @@ fn fig_gq(rep: &Value, de: bool) -> String {
 /// the whole page body in one language
 fn one(rep: &Value, part: &Value, log: &[Value], de: bool) -> String {
     let t = |d: &'static str, e: &'static str| if de { d } else { e };
+    let sv = rep["schema"] == crate::sv::SCHEMA;
+    let cnv = rep["schema"] == crate::cnv::SCHEMA;
     let m = part["messages"][if de { "de" } else { "en" }].as_str().unwrap_or("").to_string();
     let r = |x: &Value| {
         let s = esc(&crate::report::resolve(&m, x));
@@ -255,7 +313,7 @@ fn one(rep: &Value, part: &Value, log: &[Value], de: bool) -> String {
     let secs = h["runtime_s"].as_f64();
     let cells = [
         (tip(t("Probe", "Sample"), t("SM der ersten @RG-Zeile der Eingabe oder --sample.", "SM of the first @RG line of the input, or --sample.")), esc(sample)),
-        (tip(t("Berichtsnummer", "Report number"), t("Prüfsumme (CRC32) der Ergebnisdatei: gleiches Ergebnis, gleiche Nummer.", "Checksum (CRC32) of the result file: same result, same number.")), format!("CALL-{}", esc(&val(&h["result"]["crc32"]).to_uppercase()))),
+        (tip(t("Berichtsnummer", "Report number"), t("Prüfsumme (CRC32) der Ergebnisdatei: gleiches Ergebnis, gleiche Nummer.", "Checksum (CRC32) of the result file: same result, same number.")), format!("{}-{}", number(rep), esc(&val(&h["result"]["crc32"]).to_uppercase()))),
         (tip(t("Eingabe", "Input"), &in_tip), format!("{} <span class=\"nw\">·&nbsp;{}</span> <span class=\"nw\">·&nbsp;{}</span>", esc(&val(&rep["input"])), esc(&val(&rep["reference"]["build"])), esc(&val(&rep["reference"]["name"])))),
         (t("Bereich", "Regions").into(), if rep["regions"].is_string() { t("alle Chromosomen", "all chromosomes").into() } else { esc(&list(&rep["regions"]).iter().map(val).collect::<Vec<_>>().join(", ")) }),
         (t("Laufzeit", "Run time").into(), secs.map(|s| if s >= 120.0 { format!("{:.1} min", s / 60.0) } else { format!("{s:.1} s") }).unwrap_or("-".into())),
@@ -275,10 +333,22 @@ fn one(rep: &Value, part: &Value, log: &[Value], de: bool) -> String {
     let card = |big: String, label: String| format!("<div class=\"card\"><b>{big}</b><span>{label}</span></div>");
     let opt = |v: &Value| v.as_f64().map(|x| format!("{x:.2}")).unwrap_or("-".into());
     o.push_str("<div class=\"cards\">");
+    if sv {
+        for x in crate::svreport::KINDS {
+            o.push_str(&card(cell(&rep[x]["n"]), k(&format!("k-{x}"))));
+        }
+    } else if cnv {
+        for x in crate::cnvreport::KINDS {
+            o.push_str(&card(cell(&rep[x]["n"]), k(&format!("k-{x}"))));
+        }
+        o.push_str(&card(if rep["copies_x"].is_number() { cell(&rep["ploidy_x"]) } else { "-".into() }, t("Kopien X", "copies of X").into()));
+        o.push_str(&card(if rep["copies_y"].is_number() { cell(&rep["ploidy_y"]) } else { "-".into() }, t("Kopien Y", "copies of Y").into()));
+    } else {
     o.push_str(&card(cell(&rep["snv"]["n"]), "SNV".into()));
     o.push_str(&card(cell(&rep["indel"]["n"]), t("kleine Indels", "small indels").into()));
     o.push_str(&card(opt(&rep["ts_tv"]), tip("Ts/Tv", t("Transitionen (A↔G, C↔T) je Transversion. Echte Varianten liegen im ganzen Genom bei etwa 2,0 bis 2,1, zufällige Fehler bei 0,5.", "Transitions (A↔G, C↔T) per transversion. True variants are at about 2.0 to 2.1 in the whole genome, random errors at 0.5."))));
     o.push_str(&card(opt(&rep["het_hom"]), tip(t("het/hom der SNVs", "het/hom of the SNVs"), t("Heterozygote je homozygoter SNV; hängt von der Herkunft ab.", "Heterozygous per homozygous SNV; depends on ancestry."))));
+    }
     o.push_str("</div>\n");
     for l in list(&part["limits"]).iter().filter(|l| l["sample"] == true) {
         o.push_str(&format!("<div class=\"alert\">{}</div>\n", r(&l["text"])));
@@ -292,12 +362,18 @@ fn one(rep: &Value, part: &Value, log: &[Value], de: bool) -> String {
         let keys: String = keys.iter().map(|(c, x)| format!("<span><i class=\"{c}\"></i>{x}</span>")).collect();
         format!("<h2>{title}</h2>\n<div class=\"panel fig\">{svg}<div class=\"keys\">{keys}</div><p class=\"note\">{note}</p></div>\n")
     };
+    if sv {
+        o.push_str(&fig(k("c-sizes"), fig_sizes(rep, de), &[("vr", t("Deletion", "deletion")), ("va", t("Insertion, Duplikation, Inversion", "insertion, duplication, inversion"))], t("Zahl der Varianten je Längenklasse; die Zahl unter jedem Balkenpaar ist ihre untere Grenze. Der Anstieg bei 300 Basen kommt von beweglichen Alu-Elementen.", "Number of variants per length class; the number below each pair of bars is its lower bound. The rise at 300 bases comes from mobile Alu elements.")));
+    } else if cnv {
+        o.push_str(&fig(k("c-profile"), fig_profile(rep, de), &[("vr", t("übliche Kopienzahl", "normal copy number")), ("va", t("abweichend um mehr als 0,5", "different by more than 0.5"))], t("Median je Million Basen, nach Bereinigung um den GC-Gehalt; Werte über 6 stehen bei 6. Einzelne farbige Punkte an Zentromeren und Chromosomenenden kommen von Wiederholungen. Eine Änderung über ein ganzes Chromosom oder einen Arm wäre als Reihe farbiger Punkte zu sehen. Bereiche unter etwa 500 000 Basen sind hier nicht sichtbar, sie stehen in der Tabelle.", "Median per million bases, corrected for the GC content; values above 6 are drawn at 6. Single coloured points at centromeres and chromosome ends come from repeats. A change of a whole chromosome or arm would be seen as a row of coloured points. Regions below about 500,000 bases are not visible here, they are in the table.")));
+    } else {
     let many = list(&rep["contigs"]).len() > 1;
     if many {
         o.push_str(&fig(t("Lesetiefe je Chromosom", "Read depth per chromosome").into(), fig_depth(rep, de), &[], t("Mittlere Tiefe ohne Duplikate, Mapping-Qualität ab 30, auf X und Y ohne die pseudoautosomalen Bereiche. Bei XY liegen X und Y etwa bei der Hälfte der Autosomen, bei XX liegt Y nahe 0.", "Mean depth without duplicates, mapping quality 30 or more, on X and Y without the pseudoautosomal regions. With XY, X and Y are at about half of the autosomes; with XX, Y is near 0.")));
     }
     o.push_str(&fig(k("c-lengths"), fig_lengths(rep, de), &[("vr", t("Deletion", "deletion")), ("va", t("Insertion", "insertion"))], t("Zahl der Indels je Länge bis 30 Basen; längere stehen in PREFIX.json (bis 50 einzeln). Kurze Indels sind am häufigsten; Spitzen bei 4, 8, 12 Basen kommen von Wiederholungen aus vier Basen.", "Number of indels per length up to 30 bases; longer ones are in PREFIX.json (to 50 one by one). Short indels are the most frequent; peaks at 4, 8, 12 bases come from repeats of four bases.")));
     o.push_str(&fig(k("c-af"), fig_af(rep, de), &[], t("Bei einer heterozygoten Variante trägt etwa die Hälfte der Reads sie. Eine zweite Spitze bei niedrigen Werten spräche für Fremd-DNA oder viele Fehlrufe.", "About half of the reads carry a heterozygous variant. A second peak at low values would point to foreign DNA or many false calls.")));
+    }
     for x in list(&part["results"]).iter().filter(|x| x["kind"] == "table") {
         let head: Vec<String> = list(&x["columns"]).iter().map(&r).collect();
         let rows: Vec<Vec<String>> = list(&x["rows"]).iter().map(|row| list(row).iter().map(&cell).collect()).collect();
@@ -348,6 +424,62 @@ fn details_tab(rep: &Value, log: &[Value], de: bool) -> String {
     let n = |v: &Value| v.as_u64().map(thousands).unwrap_or_else(|| val(v));
     let table = |head: &[&str], rows: Vec<Vec<String>>| grid(&head.iter().map(|h| h.to_string()).collect::<Vec<_>>(), &rows);
     let mut o = String::from("<section class=\"tab-d\">\n");
+    if rep["schema"] == crate::sv::SCHEMA {
+        o.push_str(&format!("<h2>{}</h2>\n", t("Zählung", "Counts")));
+        let row = |d: &'static str, e: &'static str, v: &Value| vec![t(d, e).to_string(), n(v)];
+        o.push_str(&table(
+            &[t("Größe", "Quantity"), t("Wert", "Value")],
+            vec![
+                row("untersuchte Bruchpunkte", "breakpoints looked at", &rep["breakpoints"]),
+                row("zusammengesetzte Kandidaten", "assembled candidates", &rep["candidates"]),
+                row("Datensätze in der VCF", "records in the VCF", &rep["records"]),
+                row("davon PASS", "of them PASS", &rep["pass"]),
+                row("davon verworfen", "of them rejected", &rep["filtered"]),
+                row("Schwelle der Wahrscheinlichkeit", "threshold of the probability", &rep["threshold"]),
+                row("Fragmentlänge (Median)", "fragment length (median)", &rep["library"]["median"]),
+                row("Streuung der Fragmentlänge", "spread of the fragment length", &rep["library"]["sd"]),
+            ],
+        ));
+        let from = |i: usize| rep["size_from"][i].as_u64().unwrap_or(0);
+        let k = rep["size_from"].as_array().map_or(0, |a| a.len());
+        o.push_str(&format!("<h2>{}</h2>\n", t("Länge und Art", "Length and kind")));
+        o.push_str(&table(
+            &[t("Länge", "Length"), t("Deletion", "Deletion"), "Insertion", t("Duplikation", "Duplication"), "Inversion"],
+            (0..k).map(|i| {
+                let mut r = vec![if i + 1 < k { format!("{}–{}", thousands(from(i)), thousands(from(i + 1) - 1)) } else { format!("≥ {}", thousands(from(i))) }];
+                r.extend(crate::svreport::KINDS.iter().map(|x| n(&rep[x]["sizes"][i])));
+                r
+            }).collect(),
+        ));
+    } else if rep["schema"] == crate::cnv::SCHEMA {
+        o.push_str(&format!("<h2>{}</h2>\n", t("Zählung", "Counts")));
+        let row = |d: &'static str, e: &'static str, v: &Value| vec![t(d, e).to_string(), n(v)];
+        o.push_str(&table(
+            &[t("Größe", "Quantity"), t("Wert", "Value")],
+            vec![
+                row("gezählte Reads", "reads counted", &rep["reads"]),
+                row("Basen je Abschnitt", "bases per bin", &rep["bin"]),
+                row("Reads je Abschnitt bei zwei Kopien", "reads per bin at two copies", &rep["reads_per_bin"]),
+                row("Streuung eines Abschnitts", "spread of a bin", &rep["noise"]),
+                row("Datensätze in der VCF", "records in the VCF", &rep["records"]),
+                row("davon PASS", "of them PASS", &rep["pass"]),
+                row("davon verworfen", "of them rejected", &rep["filtered"]),
+                row("Kopien X, gemessen", "copies of X, measured", &rep["copies_x"]),
+                row("Kopien Y, gemessen", "copies of Y, measured", &rep["copies_y"]),
+            ],
+        ));
+        let from = |i: usize| rep["size_from"][i].as_u64().unwrap_or(0);
+        let k = rep["size_from"].as_array().map_or(0, |a| a.len());
+        o.push_str(&format!("<h2>{}</h2>\n", t("Länge und Art", "Length and kind")));
+        o.push_str(&table(
+            &[t("Länge", "Length"), t("Deletion", "Deletion"), t("Duplikation", "Duplication")],
+            (0..k).map(|i| {
+                let mut r = vec![if i + 1 < k { format!("{}–{}", thousands(from(i)), thousands(from(i + 1) - 1)) } else { format!("≥ {}", thousands(from(i))) }];
+                r.extend(crate::cnvreport::KINDS.iter().map(|x| n(&rep[x]["sizes"][i])));
+                r
+            }).collect(),
+        ));
+    } else {
     o.push_str(&format!("<h2>{}</h2>\n<div class=\"panel fig\">{}<p class=\"note\">{}</p></div>\n", t("Genotyp-Qualität", "Genotype quality"), fig_gq(rep, de), t("Phred-Wert der Wahrscheinlichkeit, dass der Genotyp falsch ist: 20 heißt 1 %, 30 heißt 0,1 %.", "Phred value of the probability that the genotype is wrong: 20 means 1 %, 30 means 0.1 %.")));
     o.push_str(&format!("<h2>{}</h2>\n", t("Zählung", "Counts")));
     let row = |d: &'static str, e: &'static str, v: &Value| vec![t(d, e).to_string(), n(v)];
@@ -370,6 +502,7 @@ fn details_tab(rep: &Value, log: &[Value], de: bool) -> String {
         &[t("Chromosom", "Chromosome"), t("Basen", "Bases"), t("ohne N", "without N"), "Reads", t("Tiefe", "Depth"), t("SNV je Mb", "SNV per Mb")],
         rep["contigs"].as_array().into_iter().flatten().map(|c| vec![esc(&val(&c["contig"])), n(&c["bases"]), n(&c["callable"]), n(&c["reads"]), val(&c["depth"]), if num(&c["callable"]) > 0.0 { format!("{:.0}", num(&c["snv"]) * 1e6 / num(&c["callable"])) } else { "-".into() }]).collect(),
     ));
+    }
     let decisions: Vec<&Value> = log.iter().filter(|e| e["kind"] == "decision").collect();
     if !decisions.is_empty() {
         o.push_str(&format!("<h2>{}</h2>\n<div class=\"panel prose\">", t("Entscheidungen des Programms", "Decisions of the program")));
@@ -434,7 +567,8 @@ pub fn render(rep: &Value, part: &Value, log: &[Value]) -> String {
     let sample = esc(part["head"]["sample"].as_str().unwrap_or(""));
     let crc = esc(&part["head"]["result"]["crc32"].as_str().unwrap_or("").to_uppercase());
     let mut o = format!(
-        "<!DOCTYPE html>\n<html lang=\"{first}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>call-wgs · {sample}</title>\n<style>{css}\n@page{{@bottom-left{{content:'{sample} · CALL-{crc} · call-wgs · RUO'}}}}</style></head><body>\n<input class=\"sw\" type=\"radio\" name=\"lang\" id=\"L-de\" aria-label=\"Deutsch\"{}><input class=\"sw\" type=\"radio\" name=\"lang\" id=\"L-en\" aria-label=\"English\"{}><input class=\"sw\" type=\"radio\" name=\"tab\" id=\"T-r\" aria-label=\"Ergebnis / Result\" checked><input class=\"sw\" type=\"radio\" name=\"tab\" id=\"T-d\" aria-label=\"Details\">\n<header class=\"bar\"><div class=\"bar-in\"><div class=\"brand\">PJ Labs <i>·</i> call-wgs</div><nav class=\"seg lang\"><label for=\"L-de\">Deutsch</label><label for=\"L-en\">English</label></nav></div></header>\n",
+        "<!DOCTYPE html>\n<html lang=\"{first}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n<title>call-wgs · {sample}</title>\n<style>{css}\n@page{{@bottom-left{{content:'{sample} · {}-{crc} · call-wgs · RUO'}}}}</style></head><body>\n<input class=\"sw\" type=\"radio\" name=\"lang\" id=\"L-de\" aria-label=\"Deutsch\"{}><input class=\"sw\" type=\"radio\" name=\"lang\" id=\"L-en\" aria-label=\"English\"{}><input class=\"sw\" type=\"radio\" name=\"tab\" id=\"T-r\" aria-label=\"Ergebnis / Result\" checked><input class=\"sw\" type=\"radio\" name=\"tab\" id=\"T-d\" aria-label=\"Details\">\n<header class=\"bar\"><div class=\"bar-in\"><div class=\"brand\">PJ Labs <i>·</i> call-wgs</div><nav class=\"seg lang\"><label for=\"L-de\">Deutsch</label><label for=\"L-en\">English</label></nav></div></header>\n",
+        number(rep),
         if first == "de" { " checked" } else { "" },
         if first == "en" { " checked" } else { "" }
     );

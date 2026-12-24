@@ -243,7 +243,7 @@ fn manual_links_commands_and_switches() {
     }
     let all: String = manual().into_iter().map(text).collect();
     let usage = String::from_utf8_lossy(&run(Path::new(ROOT), &[]).stderr).into_owned();
-    for c in ["call", "html", "report", "diag", "mcp", "faidx", "--version"] {
+    for c in ["call", "sv", "cnv", "html", "report", "diag", "mcp", "faidx", "--version"] {
         assert!(usage.contains(&format!("call-wgs {c}")) && all.contains(&format!("call-wgs {c}")), "{c}");
     }
     // the table of switches holds every default of src/cfg.rs

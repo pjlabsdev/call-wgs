@@ -7,6 +7,8 @@
 mod assemble;
 mod caller;
 mod cfg;
+mod cnv;
+mod cnvreport;
 mod errors;
 mod fasta;
 #[allow(dead_code)]
@@ -17,6 +19,8 @@ mod reads;
 mod report;
 mod runlog;
 mod stats;
+mod sv;
+mod svreport;
 
 use errors::fail;
 use serde_json::json;
@@ -45,6 +49,8 @@ impl Write for Out {
 }
 
 const USAGE: &str = "call-wgs call --bam IN.bam|IN.cram --ref REF.fa --out PREFIX.vcf.gz [--region chr20[:start-end]]... [--threads N] [--sample NAME] [--chunk BASES]
+call-wgs sv   --bam IN.bam|IN.cram --ref REF.fa --out PREFIX.sv.vcf.gz [--region ...]... [--threads N] [--sample NAME]
+call-wgs cnv  --bam IN.bam|IN.cram --ref REF.fa --out PREFIX.cnv.vcf.gz [--region chr20]... [--threads N] [--sample NAME]
 call-wgs html PREFIX.json                     result page PREFIX.html again
 call-wgs report PREFIX.json [--text de|en]    report part genome.report.v1
 call-wgs diag PREFIX                          diagnostic package of a run (log and version, no variants)
@@ -131,7 +137,18 @@ fn parse_region(r: &str, fa: &fasta::Fasta) -> (String, u64, u64) {
     }
 }
 
-fn run_call(o: Opts) {
+/// what both commands need before they read: checked inputs, regions and names
+struct Run {
+    prefix: String,
+    nt: usize,
+    fa: fasta::Fasta,
+    sample: String,
+    regions: Vec<(String, u64, u64)>,
+    build: &'static str,
+    total: u64,
+}
+
+fn prepare(o: &Opts) -> Run {
     let args: Vec<String> = std::env::args().collect();
     let prefix = prefix_of(&o.out).to_string();
     runlog::start(&prefix).unwrap_or_else(|e| fail("CW-E020", &format!("{prefix}.log.jsonl: {e}")));
@@ -181,6 +198,11 @@ fn run_call(o: Opts) {
     runlog::decision("input", "reference", build, "length of chromosome 1", json!({"build": build}));
     runlog::decision("input", "sample", &sample, if o.sample.is_some() { "given with --sample" } else { "SM of the first @RG line, or SAMPLE" }, json!({}));
     let total: u64 = regions.iter().map(|r| r.2 - r.1).sum();
+    Run { prefix, nt, fa, sample, regions, build, total }
+}
+
+fn run_call(o: Opts) {
+    let Run { prefix, nt, fa, sample, regions, build, total } = prepare(&o);
     // written under a provisional name and renamed once complete; OUT.vcf.gz is BGZF with a
     // Tabix index (gc-io), anything else plain VCF text
     let step = runlog::begin("call");
@@ -222,6 +244,115 @@ fn run_call(o: Opts) {
     html::write(&prefix).unwrap_or_else(|e| fail("CW-E020", &e));
     caller::prof::report();
     eprintln!("call-wgs: {} variants ({} SNV, {} indel), {:.1} s", st.pass, n["snv"]["n"], n["indel"]["n"], runlog::secs());
+}
+
+/// `call-wgs sv`: structural variants from 50 bases up
+fn run_sv(o: Opts) {
+    let Run { prefix, nt, fa, sample, mut regions, build, total } = prepare(&o);
+    if o.regions.is_empty() {
+        regions.retain(|r| !matches!(r.0.trim_start_matches("chr"), "M" | "MT"));
+        runlog::decision("input", "chrM", "left out", "circular and thousands of copies per cell: not made for this method", json!({}));
+    }
+    let step = runlog::begin("sv");
+    let (v, st) = sv::run(&sv::Opts { bam: &o.bam, reference: &o.reference, regions: &regions }, &fa).unwrap_or_else(|e| fail("CW-E014", &e.to_string()));
+    if st.reads == 0 {
+        fail("CW-E018", &format!("no usable read in {total} bases"));
+    }
+    let n = sv::counts(&v, &regions);
+    step.end(json!({"bases": total, "reads": st.reads, "breakpoints": st.breakpoints, "candidates": st.candidates, "records": n["records"], "pass": n["pass"], "filtered": n["filtered"]}));
+    runlog::decision("sv", "library", &format!("fragments of {:.0} bases", st.library.median), "median and spread of the proper pairs", json!({"median": st.library.median, "sd": (st.library.sd * 10.0).round() / 10.0}));
+    runlog::decision("sv", "filter LowQual", "rejected", "the learned model gives them less than the threshold; they stay in the VCF with this FILTER", json!({"records": n["filtered"], "threshold": st.min}));
+    let contigs: Vec<(String, u64)> = fa.order.iter().map(|c| (c.clone(), fa.index[c].len)).collect();
+    let mut text = vec![];
+    sv::write_vcf(&mut text, &sample, &contigs, &o.reference, &v, &fa).unwrap_or_else(|e| fail("CW-E020", &e.to_string()));
+    let mut res = json!({
+        "schema": sv::SCHEMA, "depth": st.depth(), "library": {"median": st.library.median, "sd": (st.library.sd * 10.0).round() / 10.0},
+        "breakpoints": st.breakpoints, "candidates": st.candidates, "threshold": st.min,
+    });
+    res.as_object_mut().unwrap().extend(n.as_object().unwrap().clone());
+    write_result(&o, &prefix, nt, &text, res, &sample, build, &regions);
+    eprintln!("call-wgs sv: {} variants ({} deletions, {} insertions, {} duplications, {} inversions), {:.1} s", n["pass"], n["deletion"]["n"], n["insertion"]["n"], n["duplication"]["n"], n["inversion"]["n"], runlog::secs());
+}
+
+/// the files of a finished `sv` or `cnv` run: the VCF (with index when compressed), PREFIX.json with
+/// the fields all results share, the report part and the page
+#[allow(clippy::too_many_arguments)]
+fn write_result(o: &Opts, prefix: &str, nt: usize, text: &[u8], mut res: serde_json::Value, sample: &str, build: &str, regions: &[(String, u64, u64)]) {
+    let step = runlog::begin("write");
+    let out_err = |e: io::Error| -> ! { fail("CW-E020", &e.to_string()) };
+    let tmp = format!("{}.tmp", o.out);
+    let mut files = vec![o.out.clone()];
+    if o.out.ends_with(".gz") {
+        let write = || -> io::Result<()> {
+            let mut w = noodles::bgzf::io::Writer::new(std::fs::File::create(&tmp)?);
+            w.write_all(text)?;
+            w.finish()?;
+            std::fs::rename(&tmp, &o.out)
+        };
+        write().unwrap_or_else(|e| out_err(e));
+        gc_io::index::tabix::index_file(std::path::Path::new(&o.out), &gc_io::index::tabix::Conf::VCF, 0, nt).unwrap_or_else(|e| out_err(e));
+        files.push(format!("{}.tbi", o.out));
+    } else {
+        std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &o.out)).unwrap_or_else(|e| out_err(e));
+    }
+    let common = json!({
+        "tool": "call-wgs", "version": env!("CARGO_PKG_VERSION"), "commit": option_env!("CALL_WGS_COMMIT").unwrap_or("unknown"),
+        "sample": sample, "input": base(&o.bam), "reference": {"name": base(&o.reference), "build": build},
+        "regions": if o.regions.is_empty() { json!("all chromosomes") } else { json!(regions.iter().map(|r| format!("{}:{}-{}", r.0, r.1 + 1, r.2)).collect::<Vec<_>>()) },
+        "vcf": base(&o.out),
+    });
+    res.as_object_mut().unwrap().extend(common.as_object().unwrap().clone());
+    std::fs::write(format!("{prefix}.json"), serde_json::to_string_pretty(&res).unwrap() + "\n").unwrap_or_else(|e| out_err(e));
+    files.push(format!("{prefix}.json"));
+    step.end(json!({"files": files.len() + 2}));
+    files.extend(["report.json", "html"].map(|e| format!("{prefix}.{e}")));
+    runlog::finish(true, files.iter().map(|f| base(f)).collect());
+    html::write(prefix).unwrap_or_else(|e| fail("CW-E020", &e));
+}
+
+/// copy numbers from the read depth of whole chromosomes
+fn run_cnv(o: Opts) {
+    let Run { prefix, nt, fa, sample, mut regions, build, total: _ } = prepare(&o);
+    regions.retain(|r| !matches!(r.0.trim_start_matches("chr"), "M" | "MT"));
+    if regions.iter().any(|r| r.1 > 0 || r.2 < fa.index[&r.0].len) {
+        runlog::decision("input", "regions", "whole chromosomes", "the depth is compared along the chromosome; ends of the regions are not used", json!({}));
+    }
+    let mut contigs: Vec<(String, u64)> = regions.iter().map(|r| (r.0.clone(), fa.index[&r.0].len)).collect();
+    contigs.dedup();
+    let total: u64 = contigs.iter().map(|c| c.1).sum();
+    regions = contigs.iter().map(|c| (c.0.clone(), 0, c.1)).collect();
+    let io_err = |e: io::Error| -> ! { fail("CW-E014", &e.to_string()) };
+    let step = runlog::begin("depth");
+    let counts = match std::env::var("CALLWGS_CNV_COUNTS") {
+        Ok(p) => cnv::read_counts(&p, &contigs),
+        Err(_) => cnv::count(&o.bam, &o.reference, &contigs),
+    }
+    .unwrap_or_else(|e| io_err(e));
+    let reads: u64 = counts.iter().flat_map(|c| c.clear.iter().chain(&c.unclear)).map(|x| *x as u64).sum();
+    step.end(json!({"bases": total, "reads": reads}));
+    if reads == 0 {
+        fail("CW-E018", &format!("no usable read in {total} bases"));
+    }
+    let step = runlog::begin("segments");
+    let (v, seen) = cnv::segments(&contigs, &counts, &fa, &cnv::Opts::from_env()).unwrap_or_else(|e| io_err(e));
+    let n = cnv::summary(&v, &seen, &contigs);
+    step.end(json!({"segments": v.len(), "pass": n["pass"], "filtered": n["filtered"]}));
+    let r2 = |x: f64| (x * 100.0).round() / 100.0;
+    runlog::decision("cnv", "copies of X and Y", &format!("{} and {}", seen.ploidy.0, seen.ploidy.1), "median depth against the autosomes, rounded", json!({"x": seen.x.map(r2), "y": seen.y.map(r2)}));
+    runlog::decision("cnv", "noise", &format!("{:.3}", seen.noise), "spread of neighbouring bins of 500 bases, relative to two copies", json!({"reads_per_bin": seen.per_bin}));
+    for (f, why) in cnv::FILTERS {
+        let k = v.iter().filter(|s| s.filter == f).count();
+        if k > 0 {
+            runlog::decision("cnv", &format!("filter {f}"), "rejected", why, json!({"records": k}));
+        }
+    }
+    let all: Vec<(String, u64)> = fa.order.iter().map(|c| (c.clone(), fa.index[c].len)).collect();
+    let mut text = vec![];
+    cnv::write_vcf(&mut text, &sample, &all, &o.reference, &v, &fa).unwrap_or_else(|e| fail("CW-E020", &e.to_string()));
+    let mut res = json!({"schema": cnv::SCHEMA});
+    res.as_object_mut().unwrap().extend(n.as_object().unwrap().clone());
+    write_result(&o, &prefix, nt, &text, res, &sample, build, &regions);
+    eprintln!("call-wgs cnv: {} deletions and {} duplications, {:.1} s", n["deletion"]["n"], n["duplication"]["n"], runlog::secs());
 }
 
 fn base(p: &str) -> String {
@@ -459,6 +590,8 @@ fn main() {
     match args.get(1).map(String::as_str) {
         Some("--version") | Some("-V") => println!("call-wgs {} ({})", env!("CARGO_PKG_VERSION"), option_env!("CALL_WGS_COMMIT").unwrap_or("unknown")),
         Some("call") => run_call(parse(rest)),
+        Some("sv") => run_sv(parse(rest)),
+        Some("cnv") => run_cnv(parse(rest)),
         Some("html") => html::run(rest),
         Some("report") => report::run(rest),
         Some("diag") => runlog::diag(rest),
