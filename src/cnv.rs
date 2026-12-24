@@ -306,7 +306,7 @@ pub fn summary(v: &[Segment], seen: &Seen, contigs: &[(String, u64)]) -> Value {
         "deletion": of("deletion"), "duplication": of("duplication"), "size_from": SIZES,
         "reads": seen.reads, "bin": WIN * PER_BIN as u64, "reads_per_bin": seen.per_bin, "noise": (seen.noise * 1000.0).round() / 1000.0,
         "without_reads": (seen.empty * 1000.0).round() / 1000.0, "contigs_without_reads": seen.absent,
-        "copies_x": seen.x.map(r2), "copies_y": seen.y.map(r2), "ploidy_x": seen.ploidy.0, "ploidy_y": seen.ploidy.1,
+        "copies_x": seen.x.map(r2), "copies_y": seen.y.map(r2), "ploidy_x": seen.x.map(|_| seen.ploidy.0), "ploidy_y": seen.y.map(|_| seen.ploidy.1),
         "longest": by_len.iter().take(20).map(|s| json!({"contig": s.chrom, "start": s.start + 1, "end": s.end, "kind": kind(s), "length": s.end - s.start, "copies": s.cn, "normal": s.normal, "measured": r2(s.copies)})).collect::<Vec<_>>(),
         "contigs": contigs.iter().zip(&seen.profile).map(|(c, p)| {
             let n = |k: &str| pass.iter().filter(|s| s.chrom == c.0 && kind(s) == k).count();
@@ -378,8 +378,6 @@ pub fn segments(contigs: &[(String, u64)], counts: &[Counts], fa: &Fasta, o: &Op
         let mut v: Vec<f64> = all.iter().filter(|c| short(&c.0) == name).flat_map(|c| c.1.iter().filter(|b| b.clear && !b.r.is_nan()).map(|b| b.r)).collect();
         (v.len() > 1000).then(|| median(&mut v) * 2.0)
     };
-    let (x, y) = (level("X"), level("Y"));
-    let ploidy = (x.map_or(2, |x| x.round().clamp(1.0, 4.0) as u8), y.map_or(0, |y| y.round().clamp(0.0, 3.0) as u8));
     let per_mb = 1_000_000 / (WIN as usize * PER_BIN);
     let profile = all.iter().map(|c| c.1.chunks(per_mb).map(|b| {
         let mut v: Vec<f64> = b.iter().filter(|b| b.clear && !b.r.is_nan()).map(|b| b.r).collect();
@@ -390,12 +388,17 @@ pub fn segments(contigs: &[(String, u64)], counts: &[Counts], fa: &Fasta, o: &Op
     for (c, v) in all.iter().filter(|c| short(&c.0) != "Y") {
         let v: Vec<&Bin> = v.iter().filter(|b| !b.r.is_nan()).collect();
         let e = v.iter().filter(|b| b.n == 0.0).count();
-        if e == v.len() && e > 0 {
+        // a few stray reads (mates mapped elsewhere) do not make a chromosome readable
+        if e * 100 >= v.len() * 99 && e > 0 {
             absent.push(c.clone());
         }
         (empty, known) = (empty + e, known + v.len());
     }
     let empty = empty as f64 / known.max(1) as f64;
+    // without reads on X, Y says nothing either: the file holds only a part of the genome
+    let partial = absent.iter().any(|c| short(c) == "X");
+    let (x, y) = if partial { (None, None) } else { (level("X"), level("Y")) };
+    let ploidy = (x.map_or(2, |x| x.round().clamp(1.0, 4.0) as u8), y.map_or(0, |y| y.round().clamp(0.0, 3.0) as u8));
     let seen = Seen { reads: counts.iter().map(|c| c.clear.iter().chain(&c.unclear).map(|x| *x as u64).sum::<u64>()).sum(), per_bin: m.per_bin, noise: m.noise, x, y, ploidy, empty, absent, profile };
     let out: Vec<Vec<Segment>> = all
         .par_iter()
@@ -411,6 +414,10 @@ pub fn segments(contigs: &[(String, u64)], counts: &[Counts], fa: &Fasta, o: &Op
             let at = |b: &Bin| par.iter().position(|p| { let x = b.w as u64 * WIN; x + WIN * PER_BIN as u64 > p.0 && x < p.1 });
             let x = short(chrom) == "X";
             let mut out = vec![];
+            // no statement about a chromosome without reads
+            if seen.absent.contains(chrom) || partial && short(chrom) == "Y" {
+                return out;
+            }
             for piece in v.chunk_by(|a, b| at(a) == at(b)) {
             let normal = match (at(&piece[0]), x) {
                 (None, _) => normal,
@@ -598,7 +605,7 @@ mod tests {
         let (v, seen) = segments(&contigs, &counts, &Fasta::open(&fa).unwrap(), &Opts { switch: 20.0, min_len: 2000, unclear: 0.05, repeat_qual: 600.0, join: 1.0, empty: 1_000_000 }).unwrap();
         assert_eq!(seen.ploidy, (1, 0));
         // a chromosome without reads is missing data, not a deletion
-        assert!(v.iter().any(|s| s.chrom == "chr3" && s.filter == "NoReads"));
+        assert!(v.iter().all(|s| s.chrom != "chr3"));
         assert_eq!(seen.absent, ["chr3"]);
         assert!((seen.empty - 0.27).abs() < 0.01, "{}", seen.empty);
         let got: Vec<_> = v.iter().filter(|s| s.filter == "PASS").map(|s| (s.chrom.as_str(), s.cn, s.normal)).collect();

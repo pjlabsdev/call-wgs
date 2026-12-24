@@ -40,6 +40,7 @@ pub const DEFAULTS: &[(&str, &str)] = &[
     ("CALLWGS_CNV_SURE", "150"),
     ("CALLWGS_SHARE_P", "0.005"),
     ("CALLWGS_FEW_P", "0.0005"),
+    ("CALLWGS_COPIES", "1"),
     ("CALLWGS_OTHER_LEN", "0.2"),
     ("CALLWGS_NEAR", "10"),
     ("CALLWGS_SURE", "0.995"),

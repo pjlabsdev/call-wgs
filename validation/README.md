@@ -44,6 +44,10 @@ call-wgs-validate count --ga4gh ev/output.vcf.gz --tool call-wgs --sample HG003
 HG004 sind Prüfproben, an chr20 und chr14 wurden die Regeln für `DOUBT` gewählt, chr14 von HG006 und HG007 war schon einmal gemessen: keine ungesehenen Zahlen.
 Für `sure` werden die Zeilen mit `UNSURE` vor vcfeval entfernt; was dann fehlt, zählt als FN.
 
+`results/sex_hg002.tsv`: X und Y von HG002 (35x) außerhalb der pseudoautosomalen Regionen gegen Q100 v1.1, mit und ohne
+`CALLWGS_COPIES`. Zeilen der Wahrheit mit `*` weggelassen, vcfeval mit `--squash-ploidy` (der Genotyp zählt nicht).
+Die BAM enthielt X, Y, M und chr20 (für die Tiefe der Autosomen).
+
 ### Gelernte Modelle (SNV und Indel)
 
 `models/real_v3.txt` (Variante echt oder falsch) und `models/gt_v3.txt` (Genotyp richtig oder falsch) sind je das Mittel

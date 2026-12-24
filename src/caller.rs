@@ -75,6 +75,31 @@ static SHARE_P: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cf
 /// calls, 19 of them from 6 to 10 reads
 static FEW_P: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_FEW_P").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
 
+/// CALLWGS_COPIES=1: copies of X and Y outside the pseudoautosomal regions, from the depth of the
+/// sample. Where there is one (also chrM), a call with two alleles is unsure (DOUBT=COPIES), and a
+/// homozygous one needs no reads to rule out a second allele; where there is none (Y without a Y),
+/// every call is unsure
+static COPIES: std::sync::OnceLock<(Option<u8>, Option<u8>, &'static str)> = std::sync::OnceLock::new();
+
+pub fn set_copies(d: crate::reads::Depth, build: &'static str) -> (Option<u8>, Option<u8>) {
+    let of = |v: Option<f64>| d.auto.filter(|a| *a > 0.0).zip(v).map(|(a, v)| v / a);
+    let x = of(d.x).and_then(|r| if (0.4..=0.65).contains(&r) { Some(1) } else if r > 0.8 { Some(2) } else { None });
+    let y = of(d.y).and_then(|r| if r < 0.1 { Some(0) } else if (0.3..=0.65).contains(&r) { Some(1) } else { None });
+    let on = crate::cfg::var("CALLWGS_COPIES").is_ok_and(|v| v == "1");
+    let c = COPIES.get_or_init(|| if on { (x, y, build) } else { (None, None, "") });
+    (c.0, c.1)
+}
+
+/// copies of a place in this sample: 2 unless `set_copies` found otherwise
+pub fn copies_at(chrom: &str, pos: u64) -> u8 {
+    let Some((x, y, build)) = COPIES.get().filter(|c| !c.2.is_empty()) else { return 2 };
+    match chrom.strip_prefix("chr").unwrap_or(chrom) {
+        "M" | "MT" => 1,
+        n @ ("X" | "Y") if !crate::stats::par(build, chrom).iter().any(|p| pos >= p.0 && pos < p.1) => if n == "X" { x.unwrap_or(2) } else { y.unwrap_or(2) },
+        _ => 2,
+    }
+}
+
 /// CALLWGS_OTHER_LEN=X: an indel is unsure (DOUBT=LENGTH) when one other length, neither the
 /// reference nor a called one, is in at least X of the reads that span it (and in 3 or more): mostly
 /// a second allele that was missed in a repeat
@@ -2231,9 +2256,13 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
             for (allele, alts, gt) in records {
                 let gt = if flip { if gt == (0, 1) { (1, 1) } else if gt == (1, 1) { (0, 1) } else { gt } } else { gt };
                 n_calls.set(n_calls.get() + 1);
+                let copies = copies_at(chrom, allele.pos);
+                let conf = conf.map(|(v, g)| (v, if copies == 1 && gt == (1, 1) { 1.0 } else { g }));
                 let doubt = if conf.is_none() {
                     ""
-                } else if alts.is_none() && gt == (1, 1) && *FEW_P > 0.0 && half_or_less(adr, adr + ada) > *FEW_P {
+                } else if copies == 0 || copies == 1 && gt != (1, 1) {
+                    "COPIES"
+                } else if copies == 2 && alts.is_none() && gt == (1, 1) && *FEW_P > 0.0 && half_or_less(adr, adr + ada) > *FEW_P {
                     "FEW"
                 } else if alts.is_none() && allele.r#ref.len() == allele.alt.len() {
                     if gt == (0, 1) && ada < adr && half_or_less(ada, adr + ada) < *SHARE_P { "SHARE" } else { "" }
@@ -2307,7 +2336,7 @@ pub fn write_vcf_header(f: &mut dyn std::io::Write, sample: &str, contigs: &[(St
         writeln!(f, "##INFO=<ID=PV,Number=1,Type=Float,Description=\"Probability of the learned model that the variant is real\">")?;
         writeln!(f, "##INFO=<ID=PG,Number=1,Type=Float,Description=\"Probability of the learned model that the genotype is right, given a real variant\">")?;
         writeln!(f, "##INFO=<ID=UNSURE,Number=0,Type=Flag,Description=\"PV or PG below {} (CALLWGS_SURE), or DOUBT\">", *SURE)?;
-        writeln!(f, "##INFO=<ID=DOUBT,Number=1,Type=String,Description=\"SHARE: fewer reads carry the SNV than fits a heterozygous genotype; FEW: too few reads to rule out a second allele; LENGTH: many reads show another length than the genotype; NEAR: next to an unsure indel\">")?;
+        writeln!(f, "##INFO=<ID=DOUBT,Number=1,Type=String,Description=\"SHARE: fewer reads carry the SNV than fits a heterozygous genotype; FEW: too few reads to rule out a second allele; LENGTH: many reads show another length than the genotype; NEAR: next to an unsure indel; COPIES: two alleles where the sample has one copy, or a call where it has none\">")?;
     }
     writeln!(f, "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"Genotype\">")?;
     writeln!(f, "##FORMAT=<ID=AD,Number=R,Type=Integer,Description=\"Reads supporting REF and ALT (pair-HMM likelihood ratio > 0.2 log10)\">")?;
@@ -2342,6 +2371,17 @@ pub fn write_vcf_records(f: &mut dyn std::io::Write, calls: &[Call]) -> io::Resu
 
 #[cfg(test)]
 mod stutter_tests {
+    #[test]
+    fn copies_by_place() {
+        let d = crate::reads::Depth { auto: Some(37.0), x: Some(18.3), y: Some(15.3) };
+        assert_eq!(super::copies_at("chrX", 50_000_000), 2);
+        // the only test that sets the copies: the value stays for the process
+        super::COPIES.set((Some(1), Some(1), "GRCh38")).unwrap();
+        assert_eq!(super::set_copies(d, "GRCh38"), (Some(1), Some(1)));
+        let at = [("chrX", 50_000_000), ("chrX", 1_000_000), ("Y", 10_000_000), ("chrM", 100), ("chr1", 100)];
+        assert_eq!(at.map(|(c, p)| super::copies_at(c, p)), [1, 2, 1, 1, 2]);
+    }
+
     #[test]
     fn reads_against_the_genotype() {
         assert!(super::half_or_less(9, 45) < 0.001 && super::half_or_less(18, 40) > 0.2 && super::half_or_less(600, 1200) > 0.4);
