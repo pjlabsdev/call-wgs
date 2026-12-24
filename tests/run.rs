@@ -12,6 +12,8 @@ const LEN: usize = 40_000;
 const SNV: usize = 10_000;
 const DEL: usize = 20_000;
 const INS: usize = 30_000;
+/// more heterozygous SNVs in one cluster than it takes as candidates (CALLWGS_CL_REST)
+const DENSE: [usize; 8] = [15_000, 15_007, 15_015, 15_021, 15_030, 15_038, 15_044, 15_053];
 
 struct Rng(u64);
 impl Rng {
@@ -29,6 +31,7 @@ fn data(name: &str) -> PathBuf {
     let mut seq: Vec<u8> = (0..LEN).map(|_| b"ACGT"[r.next(4)]).collect();
     // unambiguous places for the variants
     seq[SNV] = b'A';
+    DENSE.iter().for_each(|&p| seq[p] = b'A');
     seq[DEL..DEL + 5].copy_from_slice(b"GACTG");
     seq[INS..INS + 2].copy_from_slice(b"GC");
     let mut fa = String::from(">chr1\n");
@@ -45,7 +48,7 @@ fn data(name: &str) -> PathBuf {
             let (mut b, mut cig, mut p) = (vec![], vec![], s);
             let mut run = 0;
             while b.len() < 100 {
-                b.push(if p == SNV && hap == 0 { b'G' } else { seq[p] });
+                b.push(if (p == SNV || DENSE.contains(&p)) && hap == 0 { b'G' } else { seq[p] });
                 run += 1;
                 p += 1;
                 if p == DEL + 1 && b.len() < 100 {
@@ -107,7 +110,10 @@ fn finds_the_variants_and_writes_all_files() {
     assert!(run(&d, &["call", "--bam", "s.bam", "--ref", "r.fa", "--out", "b.vcf", "--threads", "1", "--chunk", "250000"]).status.success());
     let rec = records(&text(d.join("b.vcf")));
     let short: Vec<String> = rec.iter().map(|l| l.split('\t').collect::<Vec<_>>()).filter(|f| f[6] == "PASS").map(|f| format!("{} {} {} {}", f[1], f[3], f[4], &f[9][..3])).collect();
-    assert_eq!(short, [format!("{} A G 0/1", SNV + 1), format!("{} GACT G 1/1", DEL + 1), format!("{} G GTTAA 0/1", INS + 1)]);
+    let mut want = vec![format!("{} A G 0/1", SNV + 1)];
+    want.extend(DENSE.iter().map(|p| format!("{} A G 0/1", p + 1)));
+    want.extend([format!("{} GACT G 1/1", DEL + 1), format!("{} G GTTAA 0/1", INS + 1)]);
+    assert_eq!(short, want);
     let mut gz = vec![];
     std::io::Read::read_to_end(&mut noodles::bgzf::io::Reader::new(std::fs::File::open(d.join("a.vcf.gz")).unwrap()), &mut gz).unwrap();
     assert_eq!(records(&String::from_utf8(gz).unwrap()), rec);
@@ -127,7 +133,7 @@ fn finds_the_variants_and_writes_all_files() {
     let j: Value = serde_json::from_str(&text(d.join("a.json"))).unwrap();
     assert_eq!(j["low_depth"]["bases"], json!(rows.iter().map(|r| r[1] - r[0]).sum::<usize>()));
     assert_eq!((&j["schema"], &j["sample"]), (&json!("genome.call.v1"), &json!("SIM")));
-    assert_eq!((&j["snv"]["n"], &j["indel"]["n"], &j["deletion"]["hom"]), (&json!(1), &json!(2), &json!(1)));
+    assert_eq!((&j["snv"]["n"], &j["indel"]["n"], &j["deletion"]["hom"]), (&json!(1 + DENSE.len()), &json!(2), &json!(1)));
     let depth = j["depth"].as_f64().unwrap();
     assert!((25.0..35.0).contains(&depth), "{depth}");
     let rep: Value = serde_json::from_str(&text(d.join("a.report.json"))).unwrap();
@@ -224,7 +230,7 @@ fn every_mcp_tool_answers() {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     assert_eq!(state, "finished");
-    assert_eq!(tool("result_read", json!({"prefix": prefix}))["snv"]["n"], 1);
+    assert_eq!(tool("result_read", json!({"prefix": prefix}))["snv"]["n"], json!(1 + DENSE.len()));
     assert_eq!(tool("result_read", json!({"prefix": prefix, "contig": "chr1"}))["indel"], 2);
     let v = tool("variants_read", json!({"prefix": prefix, "region": format!("chr1:{}-{}", SNV - 50, SNV + 50)}));
     assert!(v["records"][0].as_str().unwrap().contains("\tA\tG\t"), "{v}");
