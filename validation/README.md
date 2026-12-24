@@ -51,7 +51,7 @@ call-wgs-validate sv-count --tool call-wgs --group check --bench ev15,ev16,ev21,
 ### Kopienzahlen
 
 `results/cnv_hg002.tsv`: HG002, dieselbe Wahrheit, Ereignisse ab 5 000 Basen. Schwellen gewählt an chr1
-bis chr3. `chr15-22`: Vergleich mit CNVkit 0.9.14 (`batch -n -m wgs`, Vorgaben) auf den acht
+bis chr3, die für Duplikationen (`CNV_REPEAT_QUAL`, `CNV_JOIN`) am ganzen Genom. `chr15-22`: Vergleich mit CNVkit 0.9.14 (`batch -n -m wgs`, Vorgaben) auf den acht
 zusammengefügten Ausschnitten. `genome`: ganzes Genom aus `HG002.novaseq.pcr-free.35x.dedup.grch38_no_alt.bam`,
 als Zähldatei (Contig, Fenster zu 100 Basen, Reads mit Mapping-Qualität ab 20, darunter) gelesen.
 

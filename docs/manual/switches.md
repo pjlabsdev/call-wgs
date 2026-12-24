@@ -43,6 +43,8 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_CNV_SWITCH` | 20 | `cnv`: cost of leaving the normal copy number (natural logarithm); lower finds more and more false ones |
 | `CALLWGS_CNV_MIN_LEN` | 2000 | `cnv`: shorter segments get the filter Short |
 | `CALLWGS_CNV_UNCLEAR` | 0.05 | `cnv`: segments with a larger fraction of reads below mapping quality 20 get the filter Repeats |
+| `CALLWGS_CNV_REPEAT_QUAL` | 600 | `cnv`: a duplication with many unclear reads passes from this quality on |
+| `CALLWGS_CNV_JOIN` | 1 | `cnv`: pieces of a duplication are joined when the gap is at most this part of the shorter one |
 | `CALLWGS_CNV_COUNTS` | off | `cnv`: read the counts from a text file (contig, window of 100 bases, clear, unclear) instead of the alignments |
 | `CALLWGS_DEFAULTS` | on | `0`: start from the bare method of brca12-wgs 2.0; only variables that are set count |
 | `CALLWGS_SORT_OUT` | on | `0` (with `CALLWGS_DEDUP=0`): records in the order of the work units, as before |

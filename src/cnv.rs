@@ -125,9 +125,11 @@ struct Bin {
     n: f64,
     /// depth relative to two copies, NaN where the bin says nothing
     r: f64,
+    /// few reads with unclear mapping
+    clear: bool,
 }
 
-/// bins of a contig; those with unknown bases or many unclear reads are left out. Few reads that are
+/// bins of a contig; those with unknown bases are left out, many unclear reads are marked. Few reads that are
 /// all unclear are what a homozygous deletion leaves, so the share is taken of a typical bin at least
 fn bins(c: &Counts, seq: &[u8], typical: f64) -> Vec<Bin> {
     let n = c.clear.len() / PER_BIN;
@@ -152,7 +154,7 @@ fn bins(c: &Counts, seq: &[u8], typical: f64) -> Vec<Bin> {
             let un: u32 = c.unclear[w..w + PER_BIN].iter().sum();
             let known = acgt as usize == s.len();
             let share = un as f64 / ((clear + un) as f64).max(typical);
-            Bin { w, gc: if known { (gc * 100 / acgt.max(1)) as u8 } else { 255 }, n: (clear + un) as f64, r: if known && share <= 0.3 { 0.0 } else { f64::NAN } }
+            Bin { w, gc: if known { (gc * 100 / acgt.max(1)) as u8 } else { 255 }, n: (clear + un) as f64, r: if known { 0.0 } else { f64::NAN }, clear: share <= 0.3 }
         })
         .collect()
 }
@@ -169,7 +171,7 @@ fn learn(all: &mut [(String, Vec<Bin>)]) -> Model {
     let any = all.iter().any(|c| autosome(&c.0));
     let mut by: Vec<Vec<f64>> = vec![vec![]; 101];
     for (_, v) in all.iter().filter(|c| !any || autosome(&c.0)) {
-        for b in v.iter().filter(|b| !b.r.is_nan() && b.n > 0.0) {
+        for b in v.iter().filter(|b| !b.r.is_nan() && b.clear && b.n > 0.0) {
             by[b.gc as usize].push(b.n);
         }
     }
@@ -190,7 +192,7 @@ fn learn(all: &mut [(String, Vec<Bin>)]) -> Model {
             b.r = if m >= per_bin * 0.3 { b.n / m } else { f64::NAN };
         }
         if !any || autosome(c) {
-            diff.extend(v.windows(2).filter(|w| !w[0].r.is_nan() && !w[1].r.is_nan() && w[0].r > 0.2).map(|w| (w[1].r - w[0].r).abs()));
+            diff.extend(v.windows(2).filter(|w| !w[0].r.is_nan() && !w[1].r.is_nan() && w[0].clear && w[1].clear && w[0].r > 0.2).map(|w| (w[1].r - w[0].r).abs()));
         }
     }
     let noise = median(&mut diff) * 1.4826 / std::f64::consts::SQRT_2;
@@ -244,12 +246,16 @@ pub struct Opts {
     pub min_len: u64,
     /// largest fraction of reads with unclear mapping in a segment that passes
     pub unclear: f64,
+    /// quality from which a duplication passes in spite of unclear reads
+    pub repeat_qual: f64,
+    /// pieces of a duplication are joined over a gap of this part of the shorter one
+    pub join: f64,
 }
 
 impl Opts {
     pub fn from_env() -> Opts {
         let num = |v: Result<String, std::env::VarError>, d: f64| v.ok().and_then(|v| v.parse().ok()).unwrap_or(d);
-        Opts { switch: num(crate::cfg::var("CALLWGS_CNV_SWITCH"), 20.0), min_len: num(crate::cfg::var("CALLWGS_CNV_MIN_LEN"), 2000.0) as u64, unclear: num(crate::cfg::var("CALLWGS_CNV_UNCLEAR"), 0.05) }
+        Opts { switch: num(crate::cfg::var("CALLWGS_CNV_SWITCH"), 20.0), min_len: num(crate::cfg::var("CALLWGS_CNV_MIN_LEN"), 2000.0) as u64, unclear: num(crate::cfg::var("CALLWGS_CNV_UNCLEAR"), 0.05), repeat_qual: num(crate::cfg::var("CALLWGS_CNV_REPEAT_QUAL"), 600.0), join: num(crate::cfg::var("CALLWGS_CNV_JOIN"), 1.0) }
     }
 }
 
@@ -352,14 +358,14 @@ pub fn segments(contigs: &[(String, u64)], counts: &[Counts], fa: &Fasta, o: &Op
     let mut all: Vec<(String, Vec<Bin>)> = contigs.par_iter().zip(counts).map(|(c, n)| Ok((c.0.clone(), bins(n, &fa.contig(&c.0)?, typical)))).collect::<io::Result<_>>()?;
     let m = learn(&mut all);
     let level = |name: &str| {
-        let mut v: Vec<f64> = all.iter().filter(|c| short(&c.0) == name).flat_map(|c| c.1.iter().map(|b| b.r).filter(|r| !r.is_nan())).collect();
+        let mut v: Vec<f64> = all.iter().filter(|c| short(&c.0) == name).flat_map(|c| c.1.iter().filter(|b| b.clear && !b.r.is_nan()).map(|b| b.r)).collect();
         (v.len() > 1000).then(|| median(&mut v) * 2.0)
     };
     let (x, y) = (level("X"), level("Y"));
     let ploidy = (x.map_or(2, |x| x.round().clamp(1.0, 4.0) as u8), y.map_or(0, |y| y.round().clamp(0.0, 3.0) as u8));
     let per_mb = 1_000_000 / (WIN as usize * PER_BIN);
     let profile = all.iter().map(|c| c.1.chunks(per_mb).map(|b| {
-        let mut v: Vec<f64> = b.iter().map(|b| b.r).filter(|r| !r.is_nan()).collect();
+        let mut v: Vec<f64> = b.iter().filter(|b| b.clear && !b.r.is_nan()).map(|b| b.r).collect();
         if v.len() < per_mb / 10 { f64::NAN } else { median(&mut v) * 2.0 }
     }).collect()).collect();
     let seen = Seen { reads: counts.iter().map(|c| c.clear.iter().chain(&c.unclear).map(|x| *x as u64).sum::<u64>()).sum(), per_bin: m.per_bin, noise: m.noise, x, y, ploidy, profile };
@@ -386,9 +392,16 @@ pub fn segments(contigs: &[(String, u64)], counts: &[Counts], fa: &Fasta, o: &Op
             if normal == 0 || normal as usize >= STATES {
                 continue;
             }
-            let used: Vec<&Bin> = piece.iter().filter(|b| !b.r.is_nan()).collect();
+            // Deletions are read from the bins with clear reads: elsewhere the other copies of a
+            // repeat fill the gap. Duplications are read from all bins, since the reads of the
+            // additional copy spread over the same places.
+            for del in [true, false] {
+            let used: Vec<&Bin> = piece.iter().filter(|b| !b.r.is_nan() && (b.clear || !del)).collect();
             let r: Vec<f64> = used.iter().map(|b| b.r).collect();
-            let cn = viterbi(&r, normal as usize, m.noise, o.switch);
+            let mut cn = viterbi(&r, normal as usize, m.noise, o.switch);
+            if !del {
+                join(&mut cn, &r, normal, o.join);
+            }
             let mut i = 0;
             while i < cn.len() {
                 let mut j = i + 1;
@@ -396,16 +409,51 @@ pub fn segments(contigs: &[(String, u64)], counts: &[Counts], fa: &Fasta, o: &Op
                 while j < cn.len() && cn[j] == cn[i] && used[j].w - used[j - 1].w < PER_BIN * 200 {
                     j += 1;
                 }
-                if cn[i] != normal {
+                if cn[i] != normal && (cn[i] < normal) == del {
                     out.push(segment(chrom, c, &used, &r, i, j, cn[i], normal, &m, o));
                 }
                 i = j;
             }
             }
+            }
+            out.sort_by_key(|s| (s.start, s.end));
             out
         })
         .collect();
     Ok((out.into_iter().flatten().collect(), seen))
+}
+
+/// In repeats a duplication falls into pieces of different copy number with normal bins between
+/// them. Neighbouring pieces become one when the gap is at most `share` of the shorter one.
+fn join(cn: &mut [u8], r: &[f64], normal: u8, share: f64) {
+    let mut runs: Vec<(usize, usize)> = vec![];
+    let mut i = 0;
+    while i < cn.len() {
+        let up = cn[i] > normal;
+        let n = cn[i..].iter().take_while(|c| (**c > normal) == up).count();
+        if up {
+            runs.push((i, i + n));
+        }
+        i += n;
+    }
+    let mut k = 1;
+    while k < runs.len() {
+        let (a, b) = (runs[k - 1], runs[k]);
+        if (b.0 - a.1) as f64 <= share * (a.1 - a.0).min(b.1 - b.0) as f64 {
+            runs[k - 1].1 = b.1;
+            runs.remove(k);
+            // the longer piece may now reach the one before
+            k = (k - 1).max(1);
+        } else {
+            k += 1;
+        }
+    }
+    for (a, b) in runs {
+        if cn[a..b].iter().any(|c| *c != cn[a]) {
+            let c = (median(&mut r[a..b].to_vec()) * 2.0).round().clamp(normal as f64 + 1.0, STATES as f64 - 1.0) as u8;
+            cn[a..b].fill(c);
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -445,7 +493,7 @@ fn segment(chrom: &str, c: &Counts, used: &[&Bin], r: &[f64], i: usize, j: usize
     let len = (end - start) as u64 * WIN;
     let filter = if len < o.min_len {
         "Short"
-    } else if gaps > 0.5 || unclear > o.unclear {
+    } else if gaps > 0.5 || unclear > o.unclear && (cn < normal || qual < o.repeat_qual) {
         "Repeats"
     } else if qual < 50.0 || (copies - cn as f64).abs() > 0.35 {
         "LowQual"
@@ -516,7 +564,7 @@ mod tests {
                 if i == 0 && (2_500_000..2_510_000).contains(&at) { c.unclear[w] = n / 4 } else { c.clear[w] = n }
             }
         }
-        let (v, seen) = segments(&contigs, &counts, &Fasta::open(&fa).unwrap(), &Opts { switch: 20.0, min_len: 2000, unclear: 0.05 }).unwrap();
+        let (v, seen) = segments(&contigs, &counts, &Fasta::open(&fa).unwrap(), &Opts { switch: 20.0, min_len: 2000, unclear: 0.05, repeat_qual: 600.0, join: 1.0 }).unwrap();
         assert_eq!(seen.ploidy, (1, 0));
         let got: Vec<_> = v.iter().filter(|s| s.filter == "PASS").map(|s| (s.chrom.as_str(), s.cn, s.normal)).collect();
         assert_eq!(got, [("chr1", 1, 2), ("chr1", 3, 2)], "{v:?}");

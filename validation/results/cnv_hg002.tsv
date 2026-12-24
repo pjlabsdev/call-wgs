@@ -1,7 +1,7 @@
 tool	kind	found	false	missed	regions
 call-wgs	deletion	16	1	16	chr15-22
-call-wgs	duplication	1	6	19	chr15-22
+call-wgs	duplication	6	13	14	chr15-22
 cnvkit	deletion	5	11	27	chr15-22
 cnvkit	duplication	5	11	15	chr15-22
 call-wgs	deletion	119	7	102	genome
-call-wgs	duplication	5	18	43	genome
+call-wgs	duplication	14	31	34	genome
