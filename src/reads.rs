@@ -195,6 +195,34 @@ pub struct Reader {
     header: noodles::sam::Header,
     // CALLWGS_GCIO_BAM=1: BAM records straight from gc-io (own BGZF inflate, no RecordBuf)
     gc: Option<gc_io::bam::IndexedReader<std::io::BufReader<std::fs::File>>>,
+    path: String,
+    reference: Option<String>,
+}
+
+/// CALLWGS_READ_RETRY=N: after a read error, open the file again and go on at the same record, up to
+/// N times. An external disk that drops out for some seconds ended a run of an hour.
+static READ_RETRY: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_READ_RETRY").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
+
+/// seconds to wait before the next try
+const WAITS: [u64; 5] = [1, 2, 5, 10, 30];
+
+/// Call `op(again, n)` until it works. `again`: open the file anew first; `n` counts the records
+/// already handed on, which `op` must skip. An error of the system (disk) is tried `tries` times with
+/// longer and longer waits, a damaged content only once more: it is the same at the next read.
+fn persist(place: &str, tries: usize, wait: &dyn Fn(u64), op: &mut dyn FnMut(bool, &mut u64) -> io::Result<()>) -> io::Result<u64> {
+    let mut n = 0;
+    let mut k = 0;
+    loop {
+        let Err(e) = op(k > 0, &mut n) else { return Ok(n) };
+        let disk = e.raw_os_error().is_some();
+        if k >= if disk { tries } else { tries.min(1) } {
+            return Err(e);
+        }
+        let s = if disk { WAITS[k.min(WAITS.len() - 1)] } else { 0 };
+        k += 1;
+        crate::runlog::decision("read", place, "file opened again after a read error, going on at the same record", &e.to_string(), serde_json::json!({"try": k, "wait_s": s, "records": n}));
+        wait(s);
+    }
 }
 
 static GCIO_BAM: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_GCIO_BAM").is_ok_and(|v| v == "1"));
@@ -239,11 +267,29 @@ impl Reader {
     pub fn open(path: &str, reference: Option<&str>) -> io::Result<Reader> {
         let (rd, header) = open(path, reference)?;
         let gc = if *GCIO_BAM && !path.to_ascii_lowercase().ends_with(".cram") { Some(gc_io::bam::IndexedReader::open(path)?) } else { None };
-        Ok(Reader { rd, header, gc })
+        Ok(Reader { rd, header, gc, path: path.to_string(), reference: reference.map(str::to_string) })
     }
 
     /// Hand every record overlapping `chrom:start-end` (0-based, half-open) to `f`.
     pub fn fetch(&mut self, chrom: &str, start: u64, end: u64, f: &mut dyn FnMut(Read)) -> io::Result<u64> {
+        persist(&format!("{chrom}:{}-{end}", start + 1), *READ_RETRY, &|s| std::thread::sleep(std::time::Duration::from_secs(s)), &mut |again, done| {
+            if again {
+                *self = Reader::open(&self.path, self.reference.as_deref())?;
+            }
+            let mut skip = *done;
+            self.fetch_once(chrom, start, end, &mut |r| {
+                if skip > 0 {
+                    skip -= 1;
+                } else {
+                    *done += 1;
+                    f(r);
+                }
+            })
+            .map(|_| ())
+        })
+    }
+
+    fn fetch_once(&mut self, chrom: &str, start: u64, end: u64, f: &mut dyn FnMut(Read)) -> io::Result<u64> {
         let tid_of = |id: Option<usize>| id.map(|i| i as i32).unwrap_or(-1);
         let region: noodles::core::Region = format!("{chrom}:{}-{}", start + 1, end.max(start + 1)).parse().map_err(err)?;
         let header = &self.header;
@@ -382,5 +428,37 @@ mod tests {
         let mut v = vec![];
         (0..300).for_each(|i| t.push(&mut v, read(i, 0x41)));
         assert_eq!(v.len(), 300);
+    }
+
+    /// the disk drops out twice, the second time while the file is opened again: every record once
+    #[test]
+    fn read_errors_go_on_at_the_same_record() {
+        let disk = || Err(io::Error::from_raw_os_error(5));
+        let run = |tries: usize, fails: &[u64], damaged: bool| {
+            let (mut got, mut calls) = (vec![], 0);
+            let waited = std::cell::RefCell::new(vec![]);
+            let r = persist("chr1:1-100", tries, &|s| waited.borrow_mut().push(s), &mut |again, done| {
+                calls += 1;
+                assert_eq!(again, calls > 1);
+                let stop = fails.get(calls - 1).copied().unwrap_or(u64::MAX);
+                for i in *done..10 {
+                    if i >= stop {
+                        return if damaged { Err(io::Error::new(io::ErrorKind::InvalidData, "GCIO-B004: CRC32 wrong")) } else { disk() };
+                    }
+                    *done += 1;
+                    got.push(i);
+                }
+                Ok(())
+            });
+            (r.map_err(|e| e.to_string().starts_with("GCIO")), got, waited.into_inner())
+        };
+        let all: Vec<u64> = (0..10).collect();
+        assert_eq!(run(5, &[], false), (Ok(10), all.clone(), vec![]));
+        assert_eq!(run(5, &[4, 0, 7], false), (Ok(10), all.clone(), vec![1, 2, 5]));
+        assert_eq!(run(2, &[4, 0, 7], false), (Err(false), (0..7).collect(), vec![1, 2]));
+        assert_eq!(run(0, &[4], false), (Err(false), (0..4).collect(), vec![]));
+        // a damaged block is read once more, then reported
+        assert_eq!(run(5, &[4], true), (Ok(10), all, vec![0]));
+        assert_eq!(run(5, &[4, 4], true), (Err(true), (0..4).collect(), vec![0]));
     }
 }

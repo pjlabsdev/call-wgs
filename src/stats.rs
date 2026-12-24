@@ -327,7 +327,7 @@ impl Low {
         }
     }
     /// stretches with fewer reads than `limit` says for the base, without N: start, end, fewest reads
-    pub fn stretches(&self, seq: &[u8], limit: &dyn Fn(u64) -> u32) -> Vec<(u64, u64, u32)> {
+    pub fn stretches(&self, seq: &[u8], limit: &impl Fn(u64) -> u32) -> Vec<(u64, u64, u32)> {
         let mut v: Vec<(u64, u64, u32)> = vec![];
         let mut n = 0i32;
         for (i, d) in self.step[..self.step.len() - 1].iter().enumerate() {

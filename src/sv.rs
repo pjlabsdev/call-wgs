@@ -1326,7 +1326,9 @@ pub fn run(o: &Opts, fa: &Fasta) -> io::Result<(Vec<Sv>, Seen)> {
                             failed = Some(e);
                         }
                         if let Some(Ok(x)) = ex {
-                            let _ = x.fetch(c, a, b, f);
+                            if let Err(e) = x.fetch(c, a, b, f) {
+                                failed = Some(e);
+                            }
                         }
                     };
                     let (v, hot) = chunk(&v, &seq, chrom, s, e, &lib, &mut remote);

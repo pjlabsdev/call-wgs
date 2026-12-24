@@ -1439,7 +1439,7 @@ static CONFLICT_SEQ: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crat
 
 static STRAND_KEEP: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_STRAND_KEEP").is_ok_and(|v| v == "1"));
 
-static CL_REST: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CL_REST").is_ok_and(|v| v == "1"));
+static CL_REST: std::sync::LazyLock<usize> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CL_REST").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
 static CLIP_TRIGGER: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_CLIP_TRIGGER").ok().and_then(|v| v.parse().ok()).unwrap_or(0));
 
@@ -1595,11 +1595,12 @@ pub fn call_window(rs: &[Read], rf: &[u8], off: u64, chrom: &str, start: u64, en
         if cl.len() > cl_max {
             cl.sort_by_key(|a| std::cmp::Reverse(cands[a].0));
             let mut left = cl.split_off(cl_max);
-            // CALLWGS_CL_REST=1: the SNVs that do not fit are genotyped as a cluster of their own
-            // instead of being dropped without a record
-            if *CL_REST {
+            // CALLWGS_CL_REST=20: up to 20 SNVs that do not fit are genotyped as a cluster of their own
+            // instead of being dropped without a record. Larger groups lie in the satellites (chr20 25.5 to
+            // 33 Mb took twice the time with them) and gave no real variant in HG003 and HG004
+            if *CL_REST > 0 {
                 left.retain(|a| a.r#ref.len() == 1 && a.alt.len() == 1 && !cl.iter().any(|b| overlaps(a, b)));
-                if !left.is_empty() {
+                if !left.is_empty() && (rest.is_some() || left.len() <= *CL_REST) {
                     left.sort();
                     todo.push_front((left, Some(first)));
                 }

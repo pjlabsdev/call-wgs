@@ -629,7 +629,15 @@ fn run_queue(o: &Opts, fa: &fasta::Fasta, regions: &[(String, u64, u64)], build:
                         let t_w = Instant::now();
                         let calls = caller::call_window(&rds, &seq[lo as usize..hi as usize], lo, chrom, s, e, p);
                         caller::prof::add(6, t_w.elapsed(), 1);
-                        let few = few.map_or(vec![], |f| f.stretches(&seq, &|pos| (low_depth() * caller::copies_at(chrom, pos) as u32).div_ceil(2)));
+                        let few = few.map_or(vec![], |f| {
+                            let n = low_depth();
+                            // asked per base only where the number of copies can differ from two
+                            if matches!(chrom.strip_prefix("chr").unwrap_or(chrom), "X" | "Y" | "M" | "MT") {
+                                f.stretches(&seq, &|pos| (n * caller::copies_at(chrom, pos) as u32).div_ceil(2))
+                            } else {
+                                f.stretches(&seq, &|_| n)
+                            }
+                        });
                         cov.low = few.iter().map(|x| x.1 - x.0).sum();
                         drop(seq);
                         let mut g = seqs.lock().unwrap();
