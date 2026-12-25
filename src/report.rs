@@ -15,24 +15,24 @@ pub struct Val {
     pub sample: &'static str,
     pub snv: (u64, u64),
     pub indel: (u64, u64),
-    /// neither trained on nor used for settings before it was measured, once; chr11, the
+    /// neither trained on nor used for settings before it was measured, once; chr12, the
     /// others chr20
     pub unseen: bool,
 }
 impl Val {
     fn source(&self) -> &'static str {
-        if self.unseen { "validation/results/chr11_v421.tsv" } else { "validation/results/chr20_v421.tsv" }
+        if self.unseen { "validation/results/chr12_v421.tsv" } else { "validation/results/chr20_v421.tsv" }
     }
 }
 pub const VALIDATION: [Val; 4] = [
-    Val { sample: "HG006", snv: (2239, 3466), indel: (658, 728), unseen: true },
-    Val { sample: "HG007", snv: (1814, 2869), indel: (504, 613), unseen: true },
+    Val { sample: "HG006", snv: (2313, 3995), indel: (738, 930), unseen: true },
+    Val { sample: "HG007", snv: (1741, 3004), indel: (590, 743), unseen: true },
     Val { sample: "HG003", snv: (357, 1109), indel: (73, 135), unseen: false },
     Val { sample: "HG004", snv: (367, 1183), indel: (103, 199), unseen: false },
 ];
 
-/// HG006 and HG007 together, chr11, calls without UNSURE: false ones and all, SNV and indel
-pub const SURE: [(u64, u64); 2] = [(15, 312_715), (21, 37_067)];
+/// HG006 and HG007 together, chr12, calls without UNSURE: false ones and all, SNV and indel
+pub const SURE: [(u64, u64); 2] = [(16, 299_184), (6, 38_652)];
 
 /// lowest mean depth the validation covers well (samples of 30x and 35x were measured)
 const MIN_DEPTH: f64 = 25.0;
@@ -96,8 +96,8 @@ pub const MSG: &[(&str, &str, &str)] = &[
     ("m-hethom", "Das Verhältnis heterozygot zu homozygot hängt von der Herkunft ab (etwa 1,3 bis 2,2). Ein deutlich niedrigerer Wert kann auf verwandte Eltern deuten, ein deutlich höherer auf Fremd-DNA in der Probe.", "The ratio of heterozygous to homozygous depends on ancestry (about 1.3 to 2.2). A clearly lower value can point to related parents, a clearly higher one to foreign DNA in the sample."),
     ("method-text", "Kandidaten aus den Alignments, lokale De-Bruijn-Assemblierung der Haplotypen, Pair-HMM je Read und Haplotyp und diploide Genotypen nach dem Vorbild von GATK HaplotypeCaller. Zwei gelernte Modelle (Entscheidungsbäume, trainiert auf HG002, HG001 und HG005) verwerfen Fehlrufe und prüfen den Genotyp.", "Candidates from the alignments, local de Bruijn assembly of the haplotypes, a pair-HMM for each read and haplotype and diploid genotypes, after the model of GATK HaplotypeCaller. Two learned models (decision trees trained on HG002, HG001 and HG005) reject false calls and check the genotype."),
     ("method-paper", "Programm und Messungen: { $link }", "Program and measurements: { $link }"),
-    ("val-unseen", "{ $sample }, chr11, 30x, gegen GIAB v4.2.1: SNV { $snv } Fehler (GATK HaplotypeCaller { $snv_gatk }), Indel { $indel } Fehler (GATK { $indel_gatk }); Fehler = übersehene plus falsche Varianten. Ungesehen: Dieses Chromosom diente bei keiner Probe zum Lernen oder Einstellen, einmal gemessen.", "{ $sample }, chr11, 30x, against GIAB v4.2.1: SNV { $snv } errors (GATK HaplotypeCaller { $snv_gatk }), indel { $indel } errors (GATK { $indel_gatk }); errors = missed plus false variants. Unseen: this chromosome served for training or settings in no sample, measured once."),
-    ("val-sure", "Ohne die Funde mit UNSURE (HG006 und HG007, chr11): { $snv_fp } falsche von { $snv_n } SNVs und { $indel_fp } falsche von { $indel_n } Indels. Gekennzeichnet sind dort etwa 9 % der SNVs und 27 % der Indels.", "Without the calls marked UNSURE (HG006 and HG007, chr11): { $snv_fp } false of { $snv_n } SNVs and { $indel_fp } false of { $indel_n } indels. About 9 % of the SNVs and 27 % of the indels there are marked."),
+    ("val-unseen", "{ $sample }, chr12, 30x, gegen GIAB v4.2.1: SNV { $snv } Fehler (GATK HaplotypeCaller { $snv_gatk }), Indel { $indel } Fehler (GATK { $indel_gatk }); Fehler = übersehene plus falsche Varianten. Ungesehen: Dieses Chromosom dieser Probe diente nicht zum Lernen oder Einstellen, einmal gemessen.", "{ $sample }, chr12, 30x, against GIAB v4.2.1: SNV { $snv } errors (GATK HaplotypeCaller { $snv_gatk }), indel { $indel } errors (GATK { $indel_gatk }); errors = missed plus false variants. Unseen: this chromosome of this sample served neither for training nor for settings, measured once."),
+    ("val-sure", "Ohne die Funde mit UNSURE (HG006 und HG007, chr12): { $snv_fp } falsche von { $snv_n } SNVs und { $indel_fp } falsche von { $indel_n } Indels. Gekennzeichnet sind dort etwa 10 % der SNVs und 28 % der Indels.", "Without the calls marked UNSURE (HG006 and HG007, chr12): { $snv_fp } false of { $snv_n } SNVs and { $indel_fp } false of { $indel_n } indels. About 10 % of the SNVs and 28 % of the indels there are marked."),
     ("val", "{ $sample }, chr20, 35x, gegen GIAB v4.2.1: SNV { $snv } Fehler (GATK HaplotypeCaller { $snv_gatk }), Indel { $indel } Fehler (GATK { $indel_gatk }); Fehler = übersehene plus falsche Varianten. An dieser Probe wurden Einstellungen ausgewählt, sie ist nicht ungesehen.", "{ $sample }, chr20, 35x, against GIAB v4.2.1: SNV { $snv } errors (GATK HaplotypeCaller { $snv_gatk }), indel { $indel } errors (GATK { $indel_gatk }); errors = missed plus false variants. Settings were chosen on this sample, so it is not unseen."),
     ("limit-regions", "Die Prüfung gilt für die GIAB-Vergleichsregionen der Autosomen. In Zentromeren, segmentalen Duplikationen und langen Wiederholungen sind kurze Reads oft nicht eindeutig; dort sind die Rufe unsicherer.", "The validation holds for the GIAB benchmark regions of the autosomes. In centromeres, segmental duplications and long repeats short reads are often ambiguous; calls there are less certain."),
     ("limit-size", "Nur SNVs und kleine Indels (bis etwa 50 Basen, mit der Assemblierung einzelne längere). Große Deletionen, Duplikationen, Inversionen und Kopienzahlen stehen hier nicht.", "SNVs and small indels only (up to about 50 bases, a few longer ones from the assembly). Large deletions, duplications, inversions and copy numbers are not here."),
