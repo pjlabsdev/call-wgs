@@ -29,6 +29,10 @@ Referenz: `GCA_000001405.15_GRCh38_no_alt_analysis_set.fa` (gleicher Ort).
 `results/chr11_v421.tsv`: HG006 und HG007 (30x, gleicher Ort), chr11, einmal gemessen mit dem Stand f80a75c. chr11 diente
 bei keiner Probe zum Lernen oder Einstellen von SNV und Indel. `call-wgs-sure`: ohne die Zeilen mit `UNSURE`. GATK rechnete in
 18 Teilen ohne chr11:50500000-54600000 (Zentromer), dort liegt keine Wahrheit. Damit ist chr11 verbraucht.
+`results/chr12_v421.tsv`: HG006 und HG007 (30x, gleicher Ort), chr12, einmal gemessen mit dem Stand 24e1129. chr12 dieser
+Proben diente nicht zum Lernen oder Einstellen. Von HG002 war chr12 im ganzen Genom enthalten, dessen falsche Aufrufe
+die Regeln GQ, SHARE und DEPTH für `UNSURE` ergaben. GATK rechnete in 18 Teilen ohne chr12:34300000-37700000
+(Zentromer), dort liegt keine Wahrheit. Damit ist chr12 verbraucht.
 `results/chr14_v421.tsv`: HG006 und HG007, chr14, nach dem Festlegen einmal gemessen. Weder diese Proben noch
 chr14 dienten zum Lernen oder Einstellen von SNV und Indel. Die beiden sind die Eltern von HG005, von dem nur chr20
 zum Lernen diente. `call-wgs-646ed86` ist der Stand davor (Modelle v2, Reads ab Mapping-Qualität 20).
