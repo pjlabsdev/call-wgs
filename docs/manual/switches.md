@@ -34,6 +34,7 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_GT_MODEL` | 3 | learned model that checks the genotype; `2`: the one before, `0`: none |
 | `CALLWGS_DEPTH_MODEL` | 1 | samples below a mean depth of 37 are judged by models that also learned from halved reads, below 27 by them alone; `0`: the same models for every depth |
 | `CALLWGS_SV_SURE` | 0.95 | `sv`: passed calls whose variant or genotype is less probable, and kinds no model learned, get the flag `UNSURE`; `0`: no flag |
+| `CALLWGS_SV_SHARE_P` | 0.005 | `sv`: a heterozygous call is `UNSURE` as well when so few fragments carry it would be less probable than this if each allele gave half; `0`: off |
 | `CALLWGS_CNV_SURE` | 150 | `cnv`: every duplication and deletions below this quality get the flag `UNSURE`; `0`: no flag |
 | `CALLWGS_SHARE_P` | 0.005 | a heterozygous SNV gets `UNSURE;DOUBT=SHARE` when so few reads with it have less than this probability; `0`: off |
 | `CALLWGS_SHARE_REF_P` | 0.001 | a heterozygous call gets `UNSURE;DOUBT=SHARE` when so few reads with the reference allele have less than this probability; `0`: off |

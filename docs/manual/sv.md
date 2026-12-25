@@ -45,7 +45,8 @@ Deletions, insertions and short duplications are written with their sequence; ot
 | `GT:GQ:AD` | genotype, its quality, fragments without and with the variant |
 
 `PG` is the probability that the genotype is right. The flag `UNSURE` marks passed calls whose variant (QUAL) or
-genotype is less than 95 % probable, and all inversions, duplications of 5,000 bases or more and deletions above
+genotype is less than 95 % probable, heterozygous calls that far fewer than half of the fragments carry
+(`CALLWGS_SV_SHARE_P`), and all inversions, duplications of 5,000 bases or more and deletions above
 50,000 bases: they pass by rules that no truth set has confirmed.
 
 ## PREFIX.sv.json
