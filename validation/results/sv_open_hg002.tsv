@@ -1,0 +1,7 @@
+tool	group	found	false	GT_right
+call-wgs	check	61	3	60
+call-wgs-sure	check	24	0	24
+manta	check	51	2	50
+call-wgs	chr12-14	100	4	98
+call-wgs-sure	chr12-14	42	0	41
+manta	chr12-14	78	4	77

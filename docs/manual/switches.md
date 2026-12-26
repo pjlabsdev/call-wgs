@@ -33,7 +33,7 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_MODEL` | 3 | learned model that rejects false calls; `2`: the one before, `0`: none |
 | `CALLWGS_GT_MODEL` | 3 | learned model that checks the genotype; `2`: the one before, `0`: none |
 | `CALLWGS_DEPTH_MODEL` | 1 | samples below a mean depth of 37 are judged by models that also learned from halved reads, below 27 by them alone; `0`: the same models for every depth |
-| `CALLWGS_SV_SURE` | 0.95 | `sv`: passed calls whose variant or genotype is less probable, and kinds no model learned, get the flag `UNSURE`; `0`: no flag |
+| `CALLWGS_SV_SURE` | 0.965 | `sv`: passed calls whose variant or genotype is less probable, and kinds no model learned, get the flag `UNSURE`; `0`: no flag |
 | `CALLWGS_SV_SHARE_P` | 0.005 | `sv`: a heterozygous call is `UNSURE` as well when so few fragments carry it would be less probable than this if each allele gave half; `0`: off |
 | `CALLWGS_CNV_SURE` | 150 | `cnv`: every duplication and deletions below this quality get the flag `UNSURE`; `0`: no flag |
 | `CALLWGS_SHARE_P` | 0.005 | a heterozygous SNV gets `UNSURE;DOUBT=SHARE` when so few reads with it have less than this probability; `0`: off |
@@ -63,6 +63,7 @@ behind each are in the [changelog](../../CHANGELOG.md). The run log lists all of
 | `CALLWGS_SV_WIDE` | 1 | `sv`: `0`: the other end is only looked for within 20,000 bases, not at the places the pairs point to |
 | `CALLWGS_SV_CROWD` | 12 | `sv`: more calls than this within 50,000 bases on either side get the filter Crowded; `0`: no such filter |
 | `CALLWGS_SV_WHOLE` | 1 | `sv`: large duplications and deletions above 50,000 bases need the read depth of their kind over the whole stretch (median of all windows of 1,000 bases against the rest of the chromosome); `0`: only at eight places |
+| `CALLWGS_SV_BOTH` | 1 | `sv`: the contigs from both sides of an insertion are laid together, and one with an unknown middle is written as `<INS>`, judged by the models v3; `0`: only insertions that one contig crosses, models v2 (with `CALLWGS_SV_SURE=0.95` as before) |
 | `CALLWGS_SV_SPAN` | 1 | `sv`: `0`: no search for variants that lie inside single reads |
 | `CALLWGS_SV_SPLIT` | 1 | `sv`: `0`: a replaced stretch counts only with its change of length |
 | `CALLWGS_SV_MODEL`, `CALLWGS_SV_GT_MODEL` | 1 | `sv`: learned models for real or false and for the genotype; `0`: none, or a file |

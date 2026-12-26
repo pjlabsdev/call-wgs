@@ -43,13 +43,17 @@ compared with truvari (sequence similarity of 70 % or more):
 
 | Program | Real ones found | False | Missed |
 |---|---|---|---|
-| call-wgs | 999 | 196 | 2190 |
+| call-wgs | 1102 | 174 | 2087 |
 | Manta 1.6 | 710 | 131 | 2479 |
 | Delly 2.8 | 359 | 124 | 2830 |
 
+Of long insertions often only the two ends are known. truvari skips these records; by place, call-wgs
+finds another 100 real ones and 4 false ones, Manta 78 and 4.
+
 All three had the same reads: those of the chromosome and their mates on other chromosomes.
-The genotype was right in 89 % of the calls (Manta 85 %, Delly 94 %). These chromosomes were measured
-once, after all settings were fixed. Most of the truth lies in tandem repeats or is longer than a read, where short reads show little. The
+The genotype was right in 86 % of the calls (Manta 85 %, Delly 94 %); truvari counts one insertion on both
+haplotypes as wrong when the two copies differ in a base. No model was trained on these chromosomes, but
+they are not unseen any more: this is their second measurement (the first: 999, 196, 2190). Most of the truth lies in tandem repeats or is longer than a read, where short reads show little. The
 models were trained on other chromosomes of the same sample; an unseen sample is not measured yet.
 
 ### Copy numbers

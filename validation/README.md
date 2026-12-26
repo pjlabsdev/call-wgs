@@ -79,7 +79,8 @@ Tabellen aus HG002 chr17 bis chr22 mit halbierten Reads in beiden Teilmodellen.
 
 `results/sv_hg002.tsv`: HG002 (35x, gleicher Ort wie oben, Ausschnitte je Chromosom), Gruppe `check` =
 chr15, 16, 21, 22, an denen Änderungen geprüft wurden, Gruppe `unseen` = chr12, 13, 14, nach dem Festlegen
-aller Einstellungen einmal gemessen. Trainiert wurde auf chr17 bis chr20. Wahrheit:
+aller Einstellungen einmal gemessen (Stand 24e1129), Gruppe `chr12-14` = dieselben ein zweites Mal, mit `CALLWGS_SV_BOTH`,
+also nicht mehr ungesehen. Trainiert wurde auf chr17 bis chr20. Wahrheit:
 `GRCh38_HG002-T2TQ100-V0.9_stvar.vcf.gz` und `.benchmark.bed` (Genome in a Bottle), Varianten ab 50 Basen.
 Vergleich: Manta 1.6.0 und Delly 2.8.5 (`delly sr`), jeweils mit Vorgaben, nur PASS. Alle drei bekommen
 dieselben Reads: das Chromosom und die Partner-Reads, die auf anderen Chromosomen liegen.
@@ -91,8 +92,20 @@ truvari bench -b truth_21.vcf.gz -c q.vcf.gz -o ev21 --includebed bed_21.bed --p
 call-wgs-validate sv-count --tool call-wgs --group check --bench ev15,ev16,ev21,ev22
 ```
 
+`results/sv_open_hg002.tsv`: Insertionen, von denen nur beide Enden bekannt sind (`<INS>`). truvari übergeht sie, auch die
+von Manta. Gezählt nach dem Ort: höchstens 50 Basen neben einer Insertion der Wahrheit ab 100 Basen.
+
+```bash
+call-wgs-validate sv-open --tool call-wgs --group check --truth GRCh38_HG002-T2TQ100-V0.9_stvar.vcf.gz \
+    --bed GRCh38_HG002-T2TQ100-V0.9_stvar.benchmark.bed --calls q15.vcf,q16.vcf,q21.vcf,q22.vcf
+```
+
+Lernen: Für die Modelle v3 galt ein `<INS>` nach derselben Regel als echt; die übrigen Zeilen nach truvari (`--pick multi`),
+echtes 1/1 auch dann, wenn die Wahrheit zwei heterozygote Einträge auf beiden Haplotypen hat. 250 Bäume für echt oder falsch,
+150 der Tiefe 4 für den Genotyp.
+
 `results/sv_unsure_hg002.tsv`: alle Funde (`all`) und nur die ohne `UNSURE` (`sure`); `results/cnv_unsure_hg002.tsv`
-dasselbe für Kopienzahlen am ganzen Genom. Die Grenze 0,95 wurde an chr15, 16, 21, 22 gewählt und an chr12 bis 14
+dasselbe für Kopienzahlen am ganzen Genom. Die Grenze 0,965 (Stand 24e1129: 0,95) wurde an chr15, 16, 21, 22 gewählt und an chr12 bis 14
 nachgeprüft (dort war vorher schon einmal gemessen worden), die Grenze 150 der Kopienzahlen am ganzen Genom derselben Probe.
 Die Zeilen mit `UNSURE` werden vor der Auswertung entfernt; was dann fehlt, zählt als übersehen.
 
