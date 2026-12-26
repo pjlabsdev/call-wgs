@@ -52,6 +52,9 @@ pub struct Sv {
     pub prob: f32,
     /// probability that the written genotype is right; none for events no model learned
     pub gt_prob: Option<f32>,
+    /// both ends of an insertion are known, its middle and length are not: bases of `ins` before the
+    /// gap; 0: complete
+    pub open: usize,
 }
 
 pub fn rc(s: &[u8]) -> Vec<u8> {
@@ -458,6 +461,69 @@ fn far_end(c: &[u8], at: usize, a: Option<u64>, rf: &[u8], idx: &Index) -> Optio
     Some(Join { a: a.unwrap_or(0), b: rs as u64, ins: c[at..cs.max(at)].to_vec(), hom, far: last - hom, depth: 0 })
 }
 
+/// CALLWGS_SV_BOTH=0: an insertion counts only when one contig reaches from side to side. HG002 chr20
+/// and chr21, insertions of 600 bases or more outside repeats: 3 of 39 found, with both sides 28
+static BOTH: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SV_BOTH").is_ok_and(|v| v != "0"));
+
+/// bases of one kind in a row that end a contig: the tail of a mobile element, which is as long as
+/// the longest run in a read and never ends for reads that lie inside it
+const RUN: usize = 30;
+
+/// The two contigs that grow into an insertion from its left and its right side, as one sequence.
+/// They are laid over each other where they overlap or where both end in a run of one base; the
+/// second value is the number of bases before the gap when they do neither.
+fn meet(l: &[u8], r: &[u8]) -> (Vec<u8>, usize) {
+    const MIN: usize = 25;
+    let run = |v: &mut dyn Iterator<Item = &u8>| {
+        let mut first = None;
+        v.take_while(|b| *first.get_or_insert(**b) == **b).count()
+    };
+    let mut best: Option<(usize, usize)> = None;
+    for o in 0..(l.len() + 1).saturating_sub(MIN) {
+        let n = (l.len() - o).min(r.len());
+        if n < MIN || best.is_some_and(|b| b.1 >= n) {
+            break;
+        }
+        let (a, b) = (&l[o..o + n], &r[..n]);
+        // a run of one base or a short repeat fits itself anywhere
+        let simple = (1..=6).any(|p| (p..n).filter(|i| a[*i] == a[*i - p]).count() * 10 >= (n - p) * 7);
+        if !simple && a.iter().zip(b).filter(|(x, y)| x != y).count() * 25 <= n {
+            best = Some((o, n));
+        }
+    }
+    if let Some((o, _)) = best {
+        return ([&l[..o], r].concat(), 0);
+    }
+    let (a, b) = (run(&mut l.iter().rev()), run(&mut r.iter()));
+    if a.min(b) >= 12 && l.last() == r.first() {
+        return ([&l[..l.len() - a.min(b)], r].concat(), 0);
+    }
+    // one side is nothing but the run: the other one went through it into a copy elsewhere
+    let long = |v: &[u8], base: u8| {
+        let (mut at, mut n, mut best) = (0, 0, (0, 0));
+        for (i, b) in v.iter().enumerate() {
+            (at, n) = if *b != base { (i + 1, 0) } else { (at, n + 1) };
+            if n > best.1 {
+                best = (at, n);
+            }
+        }
+        best
+    };
+    if b >= RUN && l.len() > RUN {
+        let (at, n) = long(l, r[0]);
+        if n >= 15 {
+            return ([&l[..at], r].concat(), 0);
+        }
+    }
+    if a >= RUN && r.len() > RUN {
+        let (at, n) = long(r, l[l.len() - 1]);
+        if n >= 15 {
+            return ([l, &r[at + n..]].concat(), 0);
+        }
+    }
+    ([l, r].concat(), l.len())
+}
+
 /// a variant before genotyping
 #[derive(Clone, Debug)]
 struct Cand {
@@ -473,6 +539,8 @@ struct Cand {
     sides: u8,
     /// reads that reach over the whole variant
     span: u32,
+    /// the middle of the insertion is not known: bases of `ins` before the gap, 0: complete
+    open: usize,
 }
 
 /// joined contig to variant; everything is moved to its leftmost place
@@ -679,7 +747,7 @@ fn spanning(reads: &[Read], seq: &[u8], s: u64, e: u64) -> Vec<Cand> {
         let v = found.entry((kind, x, y, ins)).or_default();
         *v = (v.0 + 1, v.1.max(j.hom), v.2.max(j.far));
     }
-    let mut out: Vec<Cand> = found.into_iter().filter(|(_, v)| v.0 >= 2).map(|((kind, start, end, ins), v)| Cand { kind, start, end, ins, hom: v.1, far: v.2, depth: v.0 as u16, n: 0, gaps: 0, sides: 0, span: v.0 }).collect();
+    let mut out: Vec<Cand> = found.into_iter().filter(|(_, v)| v.0 >= 2).map(|((kind, start, end, ins), v)| Cand { kind, start, end, ins, hom: v.1, far: v.2, depth: v.0 as u16, n: 0, gaps: 0, sides: 0, span: v.0, open: 0 }).collect();
     out.sort_by(|a, b| (a.start, a.end, &a.ins).cmp(&(b.start, b.end, &b.ins)));
     out
 }
@@ -727,6 +795,8 @@ pub fn chunk(reads: &[Read], seq: &[u8], chrom: &str, s: u64, e: u64, lib: &Libr
         });
         i = j;
     }
+    // contigs that did not come out on the other side of an insertion: place, side, inserted bases
+    let mut half: Vec<(&Hot, Vec<u8>, u16)> = vec![];
     for h in &hot {
         // satellites: too many reads end here
         let around = near(h.pos.saturating_sub(span), h.pos + span);
@@ -805,6 +875,29 @@ pub fn chunk(reads: &[Read], seq: &[u8], chrom: &str, s: u64, e: u64, lib: &Libr
         if log {
             eprintln!("HOT\t{}\t{}\t{}\t{}\t{}\t{}\t{:?}", h.pos, h.right as u8, h.n, around.len(), c.len(), join.is_some() as u8, join.as_ref().map(|(j, n)| (places[*n].genome(j.b as usize) as i64 - h.pos as i64, j.ins.len(), j.hom, j.far)));
         }
+        // a copy of a mobile element nearby can look like the far side of a deletion
+        if *BOTH && hot.iter().any(|o| o.right != h.right && o.pos.abs_diff(h.pos) <= 50) && join.as_ref().is_none_or(|(j, n)| *n > 0 || places[0].genome(j.b as usize).abs_diff(h.pos) > 100) {
+            let mut best: Option<(Vec<u8>, u16)> = None;
+            for (seed, base) in seeds(around, h) {
+                let (mut next, mut home) = (seed.len() + 24, None);
+                let (mut c, d) = extend(&seed, &pool, &index, MAX_EXT, &mut |c| {
+                    if c.len() >= next {
+                        next = c.len() + 8;
+                        home = far_end(c, base, Some(places[0].here(h.pos) as u64), &places[0].seq, places[0].index.get_or_init(|| kmers(&places[0].seq))).filter(|j| j.far >= FAR && places[0].genome(j.b as usize).abs_diff(h.pos) <= 100 && j.ins.len() >= MIN_LEN);
+                    }
+                    home.is_some() || c.len() >= base + RUN && c[c.len() - RUN..].iter().all(|b| *b == c[c.len() - 1])
+                });
+                if let Some(j) = home {
+                    (join, depth, best) = (Some((j, 0)), d, None);
+                    break;
+                }
+                let v = c.split_off(base);
+                if best.as_ref().is_none_or(|b| b.0.len() < v.len()) {
+                    best = Some((v, d.iter().copied().min().unwrap_or(0)));
+                }
+            }
+            half.extend(best.map(|(v, d)| (h, if left { v } else { rc(&v) }, d)));
+        }
         let Some((mut j, n)) = join else { continue };
         j.depth = depth.iter().copied().min().unwrap_or(0);
         let there = places[n].genome(j.b as usize);
@@ -839,7 +932,30 @@ pub fn chunk(reads: &[Read], seq: &[u8], chrom: &str, s: u64, e: u64, lib: &Libr
                 c.depth = c.depth.max(j.depth);
                 c.far = c.far.max(j.far);
             }
-            None => cands.push(Cand { kind, start: a, end: b, ins, hom: j.hom, far: j.far, depth: j.depth, n: h.n, gaps: h.gaps, sides: 1 << left as u8, span: 0 }),
+            None => cands.push(Cand { kind, start: a, end: b, ins, hom: j.hom, far: j.far, depth: j.depth, n: h.n, gaps: h.gaps, sides: 1 << left as u8, span: 0, open: 0 }),
+        }
+    }
+    for (h, l, d) in half.iter().filter(|x| x.0.right) {
+        let Some((g, r, e)) = half.iter().filter(|x| !x.0.right && x.0.pos.abs_diff(h.pos) <= 50).max_by_key(|x| (x.0.n, x.1.len())) else { continue };
+        let (ins, open) = meet(l, r);
+        if ins.len() < MIN_LEN || open > 0 && l.len().min(r.len()) < 30 {
+            continue;
+        }
+        let (lo, hi) = ((h.pos as usize).saturating_sub(NEAR), (h.pos as usize + NEAR).min(seq.len()));
+        let j = Join { a: h.pos, b: g.pos, ins, hom: 0, far: r.len(), depth: *d.min(e) };
+        let v = if open > 0 {
+            // nothing to move: the bases before the gap stay where they are
+            let copy = &seq[g.pos.min(h.pos) as usize..h.pos as usize];
+            Some((Kind::Ins, h.pos, g.pos.max(h.pos), [&j.ins, copy].concat()))
+        } else {
+            variant(&j, &seq[lo..hi], lo as u64)
+        };
+        let Some((kind, a, b, ins)) = v else { continue };
+        if std::env::var_os("CALLWGS_SV_LOG").is_some() {
+            eprintln!("BOTH\t{}\t{}\t{}\t{}\t{}\t{open}\t{}", h.pos, g.pos, l.len(), r.len(), ins.len(), String::from_utf8_lossy(&ins));
+        }
+        if size(kind, a, b, &ins) >= MIN_LEN && !cands.iter().any(|c| c.kind == kind && c.start == a && c.end == b && c.ins == ins) {
+            cands.push(Cand { kind, start: a, end: b, ins, hom: (h.pos.saturating_sub(g.pos)) as usize, far: j.far.min(l.len()), depth: j.depth, n: h.n + g.n, gaps: h.gaps + g.gaps, sides: 3, span: 0, open });
         }
     }
     if *SPAN {
@@ -855,7 +971,7 @@ pub fn chunk(reads: &[Read], seq: &[u8], chrom: &str, s: u64, e: u64, lib: &Libr
     if *SPLIT {
         for i in 0..out.len() {
             let v = &out[i];
-            if !matches!(v.kind, Kind::Del | Kind::Ins) || v.end <= v.start || !replaced(v.kind, v.start, v.end, &v.ins, &seq[v.start as usize..v.end as usize]) {
+            if v.open > 0 || !matches!(v.kind, Kind::Del | Kind::Ins) || v.end <= v.start || !replaced(v.kind, v.start, v.end, &v.ins, &seq[v.start as usize..v.end as usize]) {
                 continue;
             }
             let (mut del, mut ins) = (v.clone(), v.clone());
@@ -1083,7 +1199,7 @@ fn genotype<'a>(c: &Cand, near: &dyn Fn(u64, u64) -> &'a [Read], remote: &mut dy
     let flank = kmers(&seq[s - FLANK..s]);
     let tail = kmers(&seq[e..e + FLANK]);
     let share = body.windows(K).filter_map(kmer).filter(|k| flank.get(*k).next().is_some() || tail.get(*k).next().is_some()).count() as f32 / body.len().max(1) as f32;
-    let feat = vec![
+    let mut feat = vec![
         (len as f32).ln(),
         c.kind as u8 as f32,
         na as f32,
@@ -1108,7 +1224,10 @@ fn genotype<'a>(c: &Cand, near: &dyn Fn(u64, u64) -> &'a [Read], remote: &mut dy
         (lib.median) as f32,
         c.span as f32,
     ];
-    Some(Sv { chrom: chrom.to_string(), start: c.start, end: c.end, kind: c.kind, len, ins: c.ins.clone(), gt, gq, qual, alt: na, refc: nr, feat, filter: "PASS", prob: 1.0, gt_prob: None })
+    if *BOTH {
+        feat.push((c.open > 0) as u8 as f32);
+    }
+    Some(Sv { chrom: chrom.to_string(), start: c.start, end: c.end, kind: c.kind, len, ins: c.ins.clone(), gt, gq, qual, alt: na, refc: nr, feat, filter: "PASS", prob: 1.0, gt_prob: None, open: c.open })
 }
 
 /// places in the feature vector
@@ -1147,15 +1266,15 @@ fn context(v: &mut [Sv]) {
         .collect();
     for (x, f) in v.iter_mut().zip(f) {
         // the number of spanning reads stays last
-        let n = x.feat.len() - 1;
+        let n = x.feat.len() - 1 - *BOTH as usize;
         x.feat.splice(n..n, f);
     }
 }
 
-/// CALLWGS_SV_SURE=0.95: a call that passes is marked UNSURE when the variant or its genotype is less
+/// CALLWGS_SV_SURE=0.965: a call that passes is marked UNSURE when the variant or its genotype is less
 /// probable than this, and always when no model learned its kind (inversions, duplications and
-/// deletions judged by rules: the truth sets hold too few). HG002 chr15, 16, 21, 22: 4 of 400 calls at
-/// 0.95 or more are false, 121 of 840 altogether. 0: no marks
+/// deletions judged by rules: the truth sets hold too few). HG002 chr15, 16, 21, 22: 1 of 269 calls at
+/// 0.965 or more are false, 127 of 1,014 altogether. 0: no marks
 static SURE: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| crate::cfg::var("CALLWGS_SV_SURE").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0));
 
 /// CALLWGS_SV_SHARE_P=P: a heterozygous call is unsure as well when so few fragments carry the variant
@@ -1298,6 +1417,14 @@ impl Seen {
     }
 }
 
+/// At each end of an inversion the reads of both sides go on with sequence from elsewhere, just as at
+/// an insertion with an unknown middle. An event whose both ends were found explains them.
+fn ends_of_others(v: &mut Vec<Sv>) {
+    let mut at: Vec<u64> = v.iter().filter(|x| x.open == 0 && x.end - x.start > 100 && x.feat[F_SIDES] == 2.0 && x.alt >= 5).flat_map(|x| [x.start, x.end]).collect();
+    at.sort_unstable();
+    v.retain(|x| x.open == 0 || at.get(at.partition_point(|p| p + 50 < x.start)).is_none_or(|p| *p > x.start + 50));
+}
+
 /// all chunks in parallel, results in genome order
 pub fn run(o: &Opts, fa: &Fasta) -> io::Result<(Vec<Sv>, Seen)> {
     use rayon::prelude::*;
@@ -1316,8 +1443,8 @@ pub fn run(o: &Opts, fa: &Fasta) -> io::Result<(Vec<Sv>, Seen)> {
         };
         crate::gbdt::Model::from_text(&text).map(Some).map_err(io::Error::other)
     };
-    let model = load("CALLWGS_SV_MODEL", include_str!("../models/sv_real_v2.txt"))?;
-    let gt_model = load("CALLWGS_SV_GT_MODEL", include_str!("../models/sv_gt_v2.txt"))?;
+    let model = load("CALLWGS_SV_MODEL", if *BOTH { include_str!("../models/sv_real_v3.txt") } else { include_str!("../models/sv_real_v2.txt") })?;
+    let gt_model = load("CALLWGS_SV_GT_MODEL", if *BOTH { include_str!("../models/sv_gt_v3.txt") } else { include_str!("../models/sv_gt_v2.txt") })?;
     let min: f32 = crate::cfg::var("CALLWGS_SV_MIN").ok().and_then(|v| v.parse().ok()).unwrap_or(0.6);
     // fragment length from the middle part of the first region that has enough pairs
     let mut lib: Option<Library> = None;
@@ -1407,7 +1534,15 @@ pub fn run(o: &Opts, fa: &Fasta) -> io::Result<(Vec<Sv>, Seen)> {
             wide.depth.extend(bins);
         }
         c.sort_by(|a, b| (a.start, a.end, &a.ins).cmp(&(b.start, b.end, &b.ins)));
-        c.dedup_by(|a, b| a.start == b.start && a.end == b.end && a.ins == b.ins && a.kind == b.kind);
+        c.dedup_by(|a, b| {
+            let same = a.start == b.start && a.end == b.end && a.ins == b.ins && a.kind == b.kind;
+            if same && *BOTH && a.feat[F_SIDES] + b.feat[F_SIDES] == 2.0 && a.end - a.start > NEAR as u64 {
+                // each end was found in its own chunk
+                b.feat[F_SIDES] = 2.0;
+            }
+            same
+        });
+        ends_of_others(&mut c);
         context(&mut c);
         if std::env::var_os("CALLWGS_SV_ALL").is_none() {
             judge(&mut c, model.as_ref(), gt_model.as_ref(), min, whole.then_some(&wide));
@@ -1463,7 +1598,7 @@ pub fn counts(v: &[Sv], regions: &[(String, u64, u64)]) -> serde_json::Value {
         let of: Vec<&&Sv> = pass.iter().filter(|x| x.kind == k).collect();
         let hom = of.iter().filter(|x| x.gt == (1, 1)).count();
         let sizes: Vec<usize> = (0..SIZES.len()).map(|i| of.iter().filter(|x| x.len >= SIZES[i] && SIZES.get(i + 1).is_none_or(|n| x.len < *n)).count()).collect();
-        o[name(k)] = json!({"n": of.len(), "unsure": of.iter().filter(|x| x.unsure()).count(), "het": of.len() - hom, "hom": hom, "sizes": sizes});
+        o[name(k)] = json!({"n": of.len(), "unsure": of.iter().filter(|x| x.unsure()).count(), "open": of.iter().filter(|x| x.open > 0).count(), "het": of.len() - hom, "hom": hom, "sizes": sizes});
     }
     o["size_from"] = json!(SIZES);
     let mut order: Vec<&String> = regions.iter().map(|r| &r.0).collect();
@@ -1477,7 +1612,7 @@ pub fn counts(v: &[Sv], regions: &[(String, u64, u64)]) -> serde_json::Value {
         .collect();
     o["longest"] = longest(&pass, LISTED, |v| v.unsure(), |v| v.len as u64)
         .iter()
-        .map(|x| json!({"contig": x.chrom, "start": x.start + 1, "end": x.end.max(x.start + 1), "kind": name(x.kind), "length": x.len, "gt": format!("{}/{}", x.gt.0, x.gt.1), "alt": x.alt, "ref": x.refc, "unsure": x.unsure(), "p": x.gt_prob.map(|_| (x.prob as f64 * 1000.0).round() / 1000.0)}))
+        .map(|x| json!({"contig": x.chrom, "start": x.start + 1, "end": x.end.max(x.start + 1), "kind": name(x.kind), "length": (x.open == 0).then_some(x.len), "open": x.open > 0, "gt": format!("{}/{}", x.gt.0, x.gt.1), "alt": x.alt, "ref": x.refc, "unsure": x.unsure(), "p": x.gt_prob.map(|_| (x.prob as f64 * 1000.0).round() / 1000.0)}))
         .collect();
     o
 }
@@ -1489,6 +1624,7 @@ pub fn write_vcf(f: &mut dyn io::Write, sample: &str, contigs: &[(String, u64)],
     }
     for l in [
         "##ALT=<ID=INV,Description=\"Inversion\">",
+        "##ALT=<ID=INS,Description=\"Insertion whose middle and length are not known\">",
         "##ALT=<ID=DUP,Description=\"Tandem duplication of 5000 bases or more\">",
         "##ALT=<ID=DEL,Description=\"Deletion of more than 100000 bases\">",
         "##FILTER=<ID=LowQual,Description=\"Probability of being real below the threshold of the learned model\">",
@@ -1497,6 +1633,8 @@ pub fn write_vcf(f: &mut dyn io::Write, sample: &str, contigs: &[(String, u64)],
         "##FILTER=<ID=Depth,Description=\"Large deletion or duplication without the read depth that belongs to it\">",
         "##INFO=<ID=SVTYPE,Number=1,Type=String,Description=\"Type of structural variant\">",
         "##INFO=<ID=SVLEN,Number=1,Type=Integer,Description=\"Length difference of ALT and REF\">",
+        "##INFO=<ID=LEFTSEQ,Number=1,Type=String,Description=\"First bases of an insertion whose middle and length are not known, as assembled\">",
+        "##INFO=<ID=RIGHTSEQ,Number=1,Type=String,Description=\"Last bases of an insertion whose middle and length are not known, as assembled\">",
         "##INFO=<ID=END,Number=1,Type=Integer,Description=\"End position\">",
         "##INFO=<ID=PG,Number=1,Type=Float,Description=\"Probability that the genotype is right\">",
         "##INFO=<ID=UNSURE,Number=0,Type=Flag,Description=\"Passed, but the variant or its genotype is not certain, or its kind was never checked against a truth set\">",
@@ -1514,7 +1652,7 @@ pub fn write_vcf(f: &mut dyn io::Write, sample: &str, contigs: &[(String, u64)],
             cur = (x.chrom.clone(), fa.contig(&x.chrom)?);
         }
         let (s, e) = (x.start as usize, x.end as usize);
-        let symbolic = x.kind == Kind::Inv || x.kind == Kind::Dup && e > s || e - s > 100_000;
+        let symbolic = x.kind == Kind::Inv || x.kind == Kind::Dup && e > s || e - s > 100_000 || x.open > 0;
         let r = String::from_utf8_lossy(&cur.1[s - 1..if symbolic { s } else { e }]).into_owned();
         let a = if symbolic {
             format!("<{}>", if x.kind == Kind::Del { "DEL" } else if x.kind == Kind::Dup { "DUP" } else { "INV" })
@@ -1527,9 +1665,16 @@ pub fn write_vcf(f: &mut dyn io::Write, sample: &str, contigs: &[(String, u64)],
             Kind::Dup => ("DUP", x.len as i64),
             Kind::Inv => ("INV", 0),
         };
+        // an insertion without its middle: the two known ends, no length
+        let (a, len) = if x.open > 0 {
+            let s = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
+            ("<INS>".to_string(), format!("LEFTSEQ={};RIGHTSEQ={}", s(&x.ins[..x.open]), s(&x.ins[x.open..])))
+        } else {
+            (a, format!("SVLEN={l}"))
+        };
         writeln!(
             f,
-            "{}\t{}\tcallwgs_{t}_{i}\t{r}\t{a}\t{:.1}\t{}\tSVTYPE={t};SVLEN={l};END={}{}{}\tGT:GQ:AD\t{}/{}:{}:{},{}",
+            "{}\t{}\tcallwgs_{t}_{i}\t{r}\t{a}\t{:.1}\t{}\tSVTYPE={t};{len};END={}{}{}\tGT:GQ:AD\t{}/{}:{}:{},{}",
             x.chrom,
             s,
             -10.0 * (1.0 - x.prob as f64).max(1e-6).log10(),
@@ -1579,7 +1724,7 @@ mod tests {
 
     #[test]
     fn few_fragments_for_a_heterozygous_call() {
-        let x = |gt, alt, refc| Sv { chrom: "chr1".into(), start: 1000, end: 1400, kind: Kind::Del, len: 400, ins: vec![], gt, gq: 50, qual: 60.0, alt, refc, feat: vec![], filter: "PASS", gt_prob: Some(0.99), prob: 0.97 }.few(0.005);
+        let x = |gt, alt, refc| Sv { chrom: "chr1".into(), start: 1000, end: 1400, kind: Kind::Del, len: 400, ins: vec![], gt, gq: 50, qual: 60.0, alt, refc, feat: vec![], filter: "PASS", gt_prob: Some(0.99), prob: 0.97, open: 0 }.few(0.005);
         assert_eq!((x((0, 1), 7, 26), x((0, 1), 12, 26), x((0, 1), 26, 7), x((1, 1), 7, 26)), (true, false, false, false));
     }
 
@@ -1602,6 +1747,66 @@ mod tests {
         assert_eq!(v.len(), 1, "{v:?}");
         assert_eq!((v[0].start, v[0].end, v[0].ins.len(), v[0].span), (v[0].end, v[0].start, 60, 10), "{v:?}");
         assert!(v[0].start.abs_diff(2000) <= 4);
+    }
+
+    /// open insertions at the ends of an inversion are its ends; one side alone explains nothing
+    #[test]
+    fn ends_of_an_inversion_are_no_insertions() {
+        let x = |start, end, kind, open, sides| Sv { chrom: "chr1".into(), start, end, kind, len: 400, ins: vec![], gt: (0, 1), gq: 50, qual: 60.0, alt: 12, refc: 14, feat: vec![sides; 23], filter: "PASS", gt_prob: Some(0.99), prob: 0.97, open };
+        let mut v = vec![x(1000, 1000, Kind::Ins, 9, 2.0), x(1010, 9000, Kind::Inv, 0, 2.0), x(5000, 5000, Kind::Ins, 9, 2.0), x(5000, 7000, Kind::Del, 0, 1.0), x(8990, 8990, Kind::Ins, 9, 2.0)];
+        ends_of_others(&mut v);
+        assert_eq!(v.iter().map(|x| (x.start, x.open)).collect::<Vec<_>>(), [(1010, 0), (5000, 9), (5000, 0)]);
+    }
+
+    /// contigs from both sides of an insertion: overlap, the tail of a mobile element, or a gap
+    #[test]
+    fn two_ends_of_an_insertion() {
+        let x = dna(600, 5);
+        assert_eq!(meet(&x[..340], &x[300..]), (x.clone(), 0));
+        assert_eq!(meet(&x[..200], &x[300..]), ([&x[..200], &x[300..]].concat(), 200));
+        let tail = [&x[..], &[b'A'; 30]].concat();
+        assert_eq!(meet(&tail, &[&[b'A'; 18][..], b"CGT"].concat()), ([&tail[..], b"CGT"].concat(), 0));
+        // the left contig went through the tail into another copy
+        let on = [&x[..], &[b'A'; 22], &dna(100, 6)].concat();
+        assert_eq!(meet(&on, &[b'A'; 30]), (tail, 0));
+    }
+
+    /// 2,000 bases inserted behind a copy of 12 bases: no contig reaches the other side, both ends are
+    /// written with a gap; 300 inserted bases come out complete
+    #[test]
+    fn long_insertion_from_both_sides() {
+        let (a, b) = (dna(4000, 1), dna(4000, 2));
+        let seq = [&a[..], &b].concat();
+        for n in [2000, 300] {
+            let hap = [&a[..], &dna(n, 7), &a[3988..], &b].concat();
+            let mut r: Vec<Read> = vec![];
+            for (i, s) in (3500..4000 + n + 500).step_by(8).filter(|s| *s < 4400 || s + 550 > 4000 + n).enumerate() {
+                // the mates of reads outside reach only so far into the insertion
+                // left of the insertion, right of it, or not mapped
+                let (mut start, mut cigar, mut flags) = (s as u64, vec![(Op::Match, 150)], 0);
+                if s + 150 > 4000 && s + 20 <= 4000 {
+                    cigar = vec![(Op::Match, 4000 - s as u32), (Op::SoftClip, s as u32 - 3850)];
+                } else if s + 20 > 4000 && s + 130 < 4000 + n {
+                    (start, cigar, flags) = (if s < 4000 + n / 2 { 3800 } else { 4100 }, vec![], 0x4 | 0x1 | 0x10 | if s < 4000 + n / 2 { 0 } else { 0x20 | 0x10 });
+                } else if s >= 4000 && s < 4000 + n {
+                    let clip = (4000 + n - s) as u32;
+                    (start, cigar) = (3988, vec![(Op::SoftClip, clip), (Op::Match, 150 - clip)]);
+                } else if s >= 4000 + n {
+                    start = s as u64 - n as u64 - 12;
+                }
+                let bases = &hap[s..s + 150];
+                // stored as sequenced: the mate on the forward strand means that this read is reverse
+                let flip = flags & 4 != 0 && (flags & 0x20 == 0) != (flags & 0x10 != 0);
+                r.push(Read { name: vec![i as u8, (i >> 8) as u8], flags, tid: 0, start, end: start + cigar.iter().filter(|c| c.0 == Op::Match).map(|c| c.1 as u64).sum::<u64>(), mapq: 60, cigar, mate_tid: 0, mate_start: 0, tlen: 0, seq: if flip { rc(bases) } else { bases.to_vec() }, qual: vec![35; 150] });
+            }
+            r.sort_by_key(|x| x.start);
+            let (v, _) = chunk(&r, &seq, "chr1", 0, seq.len() as u64, &Library { median: 400.0, sd: 50.0 }, &mut |_, _, _, _| ());
+            assert_eq!(v.len(), 1, "{n}: {v:?}");
+            assert_eq!((v[0].kind, v[0].gt, v[0].open > 0), (Kind::Ins, (1, 1), n == 2000), "{n}: {v:?}");
+            if n == 300 {
+                assert_eq!(v[0].len, 312);
+            }
+        }
     }
 
     #[test]

@@ -6,6 +6,9 @@
 //!   call-wgs-validate sv-count --tool NAME --group NAME --bench DIR[,DIR]
 //!       sums of truvari bench results (summary.json of each folder), as a TSV line: tool, group,
 //!       TP (truth), FP, FN, TP (calls), calls with the right genotype, precision, recall, F1
+//!   call-wgs-validate sv-open --tool NAME --group NAME --truth VCF --bed BED --calls VCF[,VCF]
+//!       insertions written as <INS> with both ends only (also those of Manta), which truvari skips, against the truth by
+//!       place, as a TSV line: tool, group, found, false, found with the right genotype
 //!   call-wgs-validate cnv-count --tool NAME --truth VCF --bed BED --calls VCF [--min 5000] [--contigs A,B] [--list]
 //!       large deletions and duplications against the truth by overlap of half of both, as TSV lines:
 //!       tool, kind, found, false, missed
@@ -156,6 +159,49 @@ fn sv_count(args: &[String]) -> io::Result<()> {
     }
     let (r, p) = (n[0] as f64 / (n[0] + n[2]) as f64, n[3] as f64 / (n[3] + n[1]) as f64);
     println!("{}\t{}\t{}\t{}\t{}\t{}\t{}\t{p:.4}\t{r:.4}\t{:.4}", need(args, "--tool")?, need(args, "--group")?, n[0], n[1], n[2], n[3], n[4], 2.0 * p * r / (p + r));
+    Ok(())
+}
+
+/// an insertion of the truth: contig, position, length, haplotypes
+type Inserted = (String, u64, u64, String);
+
+/// Whether a record with the ends of an insertion only lies within 50 bases of an insertion of the
+/// truth of 100 bases or more that is not shorter than the known bases of either end (20 % tolerance),
+/// and whether the genotype is right: homozygous when both haplotypes have one, however alike.
+fn open_match(truth: &[Inserted], contig: &str, pos: u64, known: u64, gt: &str) -> Option<bool> {
+    let m: Vec<&str> = truth.iter().filter(|t| t.0 == contig && t.1.abs_diff(pos) <= 50 && t.2 >= 100 && t.2 * 5 >= known * 4).map(|t| t.3.as_str()).collect();
+    let hom = m.iter().any(|g| *g == "1|1" || *g == "1/1") || m.contains(&"0|1") && m.contains(&"1|0");
+    (!m.is_empty()).then_some((gt == "1/1") == hom)
+}
+
+/// `sv-open`: see the head of this file; calls count when FILTER is PASS and they start in the regions
+fn sv_open(args: &[String]) -> io::Result<()> {
+    let bad = |l: &str| io::Error::other(format!("cannot read: {}", &l[..l.len().min(100)]));
+    let bed = regions(&need(args, "--bed")?)?;
+    let mut truth: Vec<Inserted> = vec![];
+    for r in records(&need(args, "--truth")?)? {
+        if r[4].len() > r[3].len() {
+            truth.push((r[0].clone(), r[1].parse().map_err(|_| bad(&r[1]))?, (r[4].len() - r[3].len()) as u64, r[9].split(':').next().unwrap_or("").to_string()));
+        }
+    }
+    let mut n = [0u64; 3];
+    for p in need(args, "--calls")?.split(',') {
+        for r in records(p)? {
+            let pos: u64 = r[1].parse().map_err(|_| bad(&r[1]))?;
+            if r[4] != "<INS>" || r[6] != "PASS" || !touches(&bed, &r[0], pos, pos + 1) {
+                continue;
+            }
+            let known = r[7].split(';').filter(|x| ["LEFTSEQ=", "RIGHTSEQ=", "LEFT_SVINSSEQ=", "RIGHT_SVINSSEQ="].iter().any(|p| x.starts_with(p))).filter_map(|x| x.split_once('=').map(|x| x.1)).map(|s| s.len() as u64).max().unwrap_or(0);
+            match open_match(&truth, &r[0], pos, known, r[9].split(':').next().unwrap_or("")) {
+                Some(gt) => {
+                    n[0] += 1;
+                    n[2] += gt as u64;
+                }
+                None => n[1] += 1,
+            }
+        }
+    }
+    println!("{}\t{}\t{}\t{}\t{}", need(args, "--tool")?, need(args, "--group")?, n[0], n[1], n[2]);
     Ok(())
 }
 
@@ -341,13 +387,14 @@ fn main() {
     let res = match args.get(1).map(String::as_str) {
         Some("count") => count(&args),
         Some("sv-count") => sv_count(&args),
+        Some("sv-open") => sv_open(&args),
         Some("cnv-count") => cnv_count(&args),
         Some("label") => label(&args),
         Some("train") => train(&args),
         Some("merge") => merge(&args),
         Some("score") => score(&args),
         _ => {
-            eprintln!("call-wgs-validate count|sv-count|cnv-count|label|train|merge|score (docs/manual/validate.md)");
+            eprintln!("call-wgs-validate count|sv-count|sv-open|cnv-count|label|train|merge|score (docs/manual/validate.md)");
             std::process::exit(2);
         }
     };
@@ -360,6 +407,14 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// two alleles that differ in one base are one homozygous insertion; a shorter one is another event
+    #[test]
+    fn insertions_with_open_middle() {
+        let t: Vec<Inserted> = [("c", 1000, 6000, "0|1"), ("c", 1003, 6001, "1|0"), ("c", 5000, 300, "0|1")].map(|x| (x.0.to_string(), x.1, x.2, x.3.to_string())).into();
+        let m = |pos, known, gt| open_match(&t, "c", pos, known, gt);
+        assert_eq!((m(1010, 400, "1/1"), m(1010, 400, "0/1"), m(5000, 200, "0/1"), m(5000, 500, "0/1"), m(3000, 200, "0/1")), (Some(true), Some(false), Some(true), None, None));
+    }
 
     #[test]
     fn counts_by_type_and_side() {

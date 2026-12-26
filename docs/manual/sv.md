@@ -16,6 +16,10 @@ paired ends. Options, exit codes and written files are those of [call](call.md);
 2. **Extension:** from every breakpoint the sequence is continued with the reads there and their
    mates, also mates that are mapped elsewhere, until it joins the reference again: near by, or at
    the places the pairs point to, on both strands. That gives the variant with its exact sequence.
+   Where it does not, as in most insertions longer than a fragment, the contigs from the left and the
+   right side are laid together: by their overlap or, in the copies of mobile elements, by the run of A
+   or T at the end (its length is then not exact). Without either the insertion is written with both
+   ends and an unknown middle, unless an inversion or another event found from both ends explains the place.
 3. **Genotype:** every fragment is set against both haplotypes. Only reads that cross a breakpoint
    count, so reads of another copy of a repeat do not.
 4. **Learned models:** decision trees trained on HG002 (chr17 to chr20) tell real from false calls
@@ -36,16 +40,17 @@ the centromeres every few hundred bases differ from the reference.
 ## The VCF
 
 Deletions, insertions and short duplications are written with their sequence; others as `<DUP>` or
-`<INV>`.
+`<INV>`. `<INS>` is an insertion of which only the first and the last bases are known: it has no `SVLEN`.
 
 | Field | Meaning |
 |---|---|
 | `SVTYPE`, `SVLEN`, `END` | kind, length (negative for deletions), last base |
+| `LEFTSEQ`, `RIGHTSEQ` | only with `<INS>`: first and last bases as assembled |
 | `QUAL` | phred value of the probability that the call is false |
 | `GT:GQ:AD` | genotype, its quality, fragments without and with the variant |
 
 `PG` is the probability that the genotype is right. The flag `UNSURE` marks passed calls whose variant (QUAL) or
-genotype is less than 95 % probable, heterozygous calls that far fewer than half of the fragments carry
+genotype is less than 96.5 % probable, heterozygous calls that far fewer than half of the fragments carry
 (`CALLWGS_SV_SHARE_P`), and all inversions, duplications of 5,000 bases or more and deletions above
 50,000 bases: they pass by rules that no truth set has confirmed.
 
@@ -56,17 +61,17 @@ Schema `genome.sv.v1`. `tool` to `vcf` as in [output](output.md), and:
 | Field | Meaning |
 |---|---|
 | `records`, `pass`, `filtered` | records written, passed, rejected |
-| `deletion`, `insertion`, `duplication`, `inversion` | `n`, `unsure` (with the flag `UNSURE`), `het`, `hom`, `sizes` (number per length class) |
+| `deletion`, `insertion`, `duplication`, `inversion` | `n`, `unsure` (with the flag `UNSURE`), `open` (insertions with an unknown middle), `het`, `hom`, `sizes` (number per length class; `open` ones by their assembled bases) |
 | `size_from` | lower ends of the length classes |
-| `longest` | 50 that passed: the longest sure ones, then the longest unsure ones (`unsure`), 25 each unless one group has fewer. `p`: probability by the learned model, null for kinds judged by rules |
+| `longest` | 50 that passed: the longest sure ones, then the longest unsure ones (`unsure`), 25 each unless one group has fewer. `open`: an insertion with an unknown middle, `length` is null. `p`: probability by the learned model, null for kinds judged by rules |
 | `contigs` | numbers per chromosome |
 | `depth`, `library` | mean depth; median and spread of the fragment length |
 | `breakpoints`, `candidates`, `threshold` | places looked at, assembled variants, smallest probability for PASS |
 
 ## What it finds
 
-HG002 at 35x, chr12, 13 and 14, none of them used for training or settings, against the T2T-Q100 truth v0.9 with truvari
-([numbers](../../validation/results/sv_hg002.tsv), [commands](../../validation/README.md)): 31 % of
-the truth, against 22 % with Manta, at the same precision (83 and 84 %). Most of the truth is length changes in
-tandem repeats longer than a read, and insertions longer than a fragment; short reads show few of
-them. A variant that is missing here is not excluded.
+HG002 at 35x, chr12, 13 and 14, none of them used for training, measured for the second time, against the T2T-Q100 truth v0.9 with truvari
+([numbers](../../validation/results/sv_hg002.tsv), [commands](../../validation/README.md)): 35 % of
+the truth, against 22 % with Manta, at a precision of 86 and 84 %. On top come insertions with an unknown
+middle, which truvari does not count: 100 real and 4 false ones, 78 and 4 with Manta. Most of the truth is length changes in
+tandem repeats longer than a read; short reads show few of them. A variant that is missing here is not excluded.
